@@ -6,11 +6,9 @@ captures/
 .externalNativeBuild/
 .cxx/
 
-# Libs nativas geradas pelo cargo-ndk (o CI compila e copia para cá)
+# Gerados pelo CI (não vão ao repo)
 app/src/main/jniLibs/
-
-# Listas de filtros baixadas (geradas por scripts/pack-lists.sh)
-app/src/main/assets/lists/*.gz
+app/src/main/assets/lists/
 
 # Rust
 rust-core/target/

@@ -1,0 +1,90 @@
+package com.tvbrowser
+
+import android.content.Context
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * Ponte JNI para o núcleo Rust (librustcore.so). As listas vivem em filesDir:
+ * a CI já embute cópias nos assets, e aqui são atualizadas a cada 24 h.
+ */
+object Adblock {
+    private const val DAY = 24 * 60 * 60 * 1000L
+
+    private val sources = linkedMapOf(
+        "easylist.txt" to "https://easylist.to/easylist/easylist.txt",
+        "easyprivacy.txt" to "https://easylist.to/easylist/easyprivacy.txt",
+        "easylistbrasil.txt" to "https://raw.githubusercontent.com/easylistbrasil/easylistbrasil/filtro/easylistbrasil.txt",
+        "ublock.txt" to "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
+        "adguard-pt.txt" to "https://filters.adtidy.org/extension/ublock/filters/9.txt"
+    )
+
+    init { System.loadLibrary("rustcore") }
+
+    private external fun jniInit(snapshot: String, filters: Array<String>): Boolean
+    private external fun jniCheck(url: String, source: String, type: String): Boolean
+    private external fun jniCosmetic(url: String): String
+    private external fun jniGeneric(url: String, classes: String, ids: String): String
+
+    fun start(ctx: Context) = Thread { initLists(ctx); refresh(ctx) }.start()
+
+    private fun dir(ctx: Context) = File(ctx.filesDir, "lists")
+
+    private fun initLists(ctx: Context) {
+        val d = dir(ctx); d.mkdirs()
+        val files = sources.keys.map { n ->
+            val f = File(d, n)
+            if (!f.exists() || f.length() == 0L) runCatching {
+                ctx.assets.open("lists/$n").use { i -> f.outputStream().use { i.copyTo(it) } }
+            }
+            f
+        }
+        jniInit(File(ctx.filesDir, "engine.bin").path, files.map { it.path }.toTypedArray())
+    }
+
+    /** Re-baixa as listas uma vez por dia; se algo mudou, reconstrói o motor. */
+    private fun refresh(ctx: Context) {
+        val stamp = File(ctx.filesDir, "lists.stamp")
+        if (stamp.exists() && System.currentTimeMillis() - stamp.lastModified() < DAY) return
+        var changed = false
+        sources.forEach { (n, u) -> runCatching {
+            val f = File(dir(ctx), n); val tmp = File(dir(ctx), "$n.new")
+            val c = URL(u).openConnection() as HttpURLConnection
+            c.connectTimeout = 15000; c.readTimeout = 30000
+            c.setRequestProperty("User-Agent", "TVBrowser/1.0")
+            c.inputStream.use { i -> tmp.outputStream().use { i.copyTo(it) } }
+            c.disconnect()
+            if (tmp.length() > 1024 && (!f.exists() || tmp.length() != f.length())) {
+                tmp.renameTo(f); changed = true
+            } else tmp.delete()
+        } }
+        if (changed) { File(ctx.filesDir, "engine.bin").delete(); initLists(ctx) }
+        runCatching { stamp.writeText("ok") }
+    }
+
+    fun check(url: String, source: String, type: String) =
+        try { jniCheck(url, source, type) } catch (t: Throwable) { false }
+
+    fun cosmetic(url: String): String =
+        try { jniCosmetic(url) } catch (t: Throwable) { "{}" }
+
+    fun generic(url: String, classes: String, ids: String): String =
+        try { jniGeneric(url, classes, ids) } catch (t: Throwable) { "[]" }
+
+    /** Tipo do recurso inferido da URL (ajuda nas regras $script/$image/etc.). */
+    fun typeOf(u: String): String {
+        val p = u.substringBefore('?').substringBefore('#').lowercase()
+        return when {
+            p.endsWith(".js") || p.endsWith(".mjs") -> "script"
+            p.endsWith(".css") -> "stylesheet"
+            p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".jpeg") || p.endsWith(".gif") ||
+                p.endsWith(".webp") || p.endsWith(".svg") || p.endsWith(".ico") -> "image"
+            p.endsWith(".woff") || p.endsWith(".woff2") || p.endsWith(".ttf") || p.endsWith(".otf") -> "font"
+            p.endsWith(".mp4") || p.endsWith(".m3u8") || p.endsWith(".webm") ||
+                p.endsWith(".mpd") || p.endsWith(".mkv") -> "media"
+            p.endsWith(".html") || p.endsWith(".htm") || p.endsWith(".php") || p.endsWith(".xhtml") -> "document"
+            else -> "other"
+        }
+    }
+}
