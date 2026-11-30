@@ -1,0 +1,26 @@
+# Gradle / Android
+.gradle/
+build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Libs nativas geradas pelo cargo-ndk (o CI compila e copia para cá)
+app/src/main/jniLibs/
+
+# Listas de filtros baixadas (geradas por scripts/pack_lists.py)
+app/src/main/assets/filters/
+
+# Rust
+rust-core/target/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Assinatura local
+signing.keystore
+*.jks
