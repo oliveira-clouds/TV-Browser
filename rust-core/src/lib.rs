@@ -60,7 +60,7 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniInit(
                 Ok(o) => o,
                 Err(_) => continue,
             };
-            let raw = txt(&mut env, &JString::from_raw(obj.as_raw()));
+            let raw = txt(&mut env, &JString::from(obj));
             // o Kotlin passa caminhos dos arquivos de listas; lê o conteúdo
             // (se não for um caminho válido, usa a string direta como lista)
             let text = std::fs::read_to_string(&raw).unwrap_or(raw);
