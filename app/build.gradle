@@ -1,0 +1,75 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.tvbrowser'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.tvbrowser'
+        minSdk 22          // Android 5.1 — alvo dos TVs de baixo custo
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    signingConfigs {
+        ciRelease {
+            // Assinatura via secrets do CI (variáveis de ambiente). Sem os
+            // secrets, o release sai assinado com a chave de debug (apenas teste).
+            def env = System.getenv()
+            if (env.ANDROID_STORE_FILE != null) {
+                storeFile file(env.ANDROID_STORE_FILE)
+                storePassword env.ANDROID_STORE_PASSWORD
+                keyAlias env.ANDROID_KEY_ALIAS
+                keyPassword env.ANDROID_KEY_PASSWORD
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (System.getenv('ANDROID_STORE_FILE') != null) {
+                signingConfig signingConfigs.ciRelease
+            } else {
+                signingConfig signingConfigs.debug
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    packaging {
+        jniLibs {
+            // comprime os .so dentro do APK: o orçamento é sobre o tamanho do APK
+            useLegacyPackaging = true
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    // Media3/ExoPlayer — único bloco AndroidX do app (sem Compose/AppCompat)
+    def media3 = '1.4.1'
+    implementation "androidx.media3:media3-exoplayer:$media3"
+    implementation "androidx.media3:media3-exoplayer-hls:$media3"
+    implementation "androidx.media3:media3-exoplayer-dash:$media3"
+    implementation "androidx.media3:media3-datasource:$media3"
+    implementation "androidx.media3:media3-common:$media3"
+}
