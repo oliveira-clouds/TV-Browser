@@ -58,13 +58,14 @@ jobs:
             (yes || true) | sdkmanager --install "ndk;27.2.12479018" >/dev/null
           fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Instalar cargo-ndk
         run: command -v cargo-ndk >/dev/null 2>&1 || cargo install cargo-ndk --locked
 
       - name: Compilar núcleo Rust (armv7 + arm64)
         working-directory: rust-core
-        run: cargo ndk -t armv7-linux-androideabi -t aarch64-linux-android -p 22 -o ../app/src/main/jniLibs build --release
+        run: cargo ndk -t armv7-linux-androideabi -t aarch64-linux-android -P 22 -o ../app/src/main/jniLibs build --release
 
       - name: Preparar keystore de assinatura
         env:
