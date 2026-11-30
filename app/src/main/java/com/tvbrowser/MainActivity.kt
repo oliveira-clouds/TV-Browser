@@ -12,7 +12,6 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
-import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -37,6 +36,7 @@ class MainActivity : Activity() {
     private var video: View? = null
     private var exitVideo: WebChromeClient.CustomViewCallback? = null
     private var lastBack = 0L
+    @Volatile private var currentUrl = ""
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,9 +58,13 @@ class MainActivity : Activity() {
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
-                if (r.isForMainFrame) return null
                 val u = r.url.toString()
-                return if (Adblock.check(u, v.url ?: u, Adblock.typeOf(u)))
+                if (r.isForMainFrame) {
+                    currentUrl = u
+                    return null
+                }
+                val source = r.requestHeaders?.get("Referer") ?: currentUrl.ifEmpty { u }
+                return if (Adblock.check(u, source, Adblock.typeOf(u)))
                     WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 else null
             }
@@ -70,6 +74,7 @@ class MainActivity : Activity() {
                 openVideo(r.url.toString())
 
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
+                currentUrl = url
                 bar.text = short(url)
                 applyCosmetics(url)
             }
