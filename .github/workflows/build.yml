@@ -50,13 +50,19 @@ jobs:
         with:
           targets: armv7-linux-androideabi,aarch64-linux-android
 
-      - uses: android-actions/setup-android@v3
-      - name: NDK r27
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: |
+            platform-tools
+            ndk;27.2.12479018
+
+      - name: Definir ANDROID_NDK_HOME
         run: |
           [ -d "$ANDROID_HOME/ndk/27.2.12479018" ] || sdkmanager --install "ndk;27.2.12479018" >/dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
-      - run: cargo install cargo-ndk --locked
+      - name: Instalar cargo-ndk
+        run: command -v cargo-ndk >/dev/null 2>&1 || cargo install cargo-ndk --locked
 
       - name: Compilar núcleo Rust (armv7 + arm64)
         run: cargo ndk -t armv7-linux-androideabi -t aarch64-linux-android -p 22 -o app/src/main/jniLibs build --release --manifest-path rust-core/Cargo.toml
