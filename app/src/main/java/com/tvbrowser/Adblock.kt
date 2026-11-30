@@ -24,10 +24,10 @@ object Adblock {
 
     private external fun jniInit(snapshot: String, filters: Array<String>): Boolean
     private external fun jniCheck(url: String, source: String, type: String): Boolean
-    private external fun jniCosmetic(url: String): String
-    private external fun jniGeneric(url: String, classes: String, ids: String): String
+    private external fun jniCosmetic(url: String): String?
+    private external fun jniGeneric(url: String, classes: String, ids: String): String?
 
-    fun start(ctx: Context) = Thread { initLists(ctx); refresh(ctx) }.start()
+    fun start(ctx: Context) = Thread { runCatching { initLists(ctx); refresh(ctx) } }.start()
 
     private fun dir(ctx: Context) = File(ctx.filesDir, "lists")
 
@@ -40,7 +40,7 @@ object Adblock {
             }
             f
         }
-        jniInit(File(ctx.filesDir, "engine.bin").path, files.map { it.path }.toTypedArray())
+        runCatching { jniInit(File(ctx.filesDir, "engine.bin").path, files.map { it.path }.toTypedArray()) }
     }
 
     /** Re-baixa as listas uma vez por dia; se algo mudou, reconstrói o motor. */
@@ -67,10 +67,10 @@ object Adblock {
         try { jniCheck(url, source, type) } catch (t: Throwable) { false }
 
     fun cosmetic(url: String): String =
-        try { jniCosmetic(url) } catch (t: Throwable) { "{}" }
+        try { jniCosmetic(url) ?: "{}" } catch (t: Throwable) { "{}" }
 
     fun generic(url: String, classes: String, ids: String): String =
-        try { jniGeneric(url, classes, ids) } catch (t: Throwable) { "[]" }
+        try { jniGeneric(url, classes, ids) ?: "[]" } catch (t: Throwable) { "[]" }
 
     /** Tipo do recurso inferido da URL (ajuda nas regras $script/$image/etc.). */
     fun typeOf(u: String): String {
