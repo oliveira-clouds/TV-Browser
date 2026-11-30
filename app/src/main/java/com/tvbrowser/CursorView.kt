@@ -13,7 +13,7 @@ import kotlin.math.abs
 /**
  * Cursor de TV: as setas movem um ponteiro que salta para o elemento clicável
  * mais próximo naquela direção; quando não há nada adiante, rola a página.
- * OK dispara um toque real no WebView.
+ * No topo da página, apertar UP abre a barra de endereço.
  */
 class CursorView(ctx: Context) : View(ctx) {
     companion object {
@@ -22,6 +22,7 @@ class CursorView(ctx: Context) : View(ctx) {
     }
 
     var web: WebView? = null
+    var onTopEdge: (() -> Unit)? = null
     private var cx = 0f; private var cy = 0f
     private var pts = FloatArray(0)   // pares x,y em px de view
     private var lastEnum = 0L
@@ -43,7 +44,6 @@ class CursorView(ctx: Context) : View(ctx) {
         if (pts.size < 2) {
             val now = SystemClock.uptimeMillis()
             if (lastEnum == 0L || now - lastEnum < 700) { refresh(); return true }
-            // página sem elementos clicáveis: cai no rolar abaixo
         }
         var best = Float.MAX_VALUE; var bx = -1f; var by = -1f
         var i = 0
@@ -57,6 +57,10 @@ class CursorView(ctx: Context) : View(ctx) {
             if (score < best) { best = score; bx = x; by = y }
         }
         if (bx >= 0) { cx = bx; cy = by; invalidate(); return true }
+        if (dir == UP && (web?.scrollY ?: 0) <= 0) {
+            onTopEdge?.invoke()
+            return true
+        }
         // nada adiante: rola a página e re-enumera
         when (dir) {
             DOWN -> web?.scrollBy(0, STEP.toInt())
