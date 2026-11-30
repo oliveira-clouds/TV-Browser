@@ -5,28 +5,43 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TV Browser</title>
 <style>
-body{background:#10182A;color:#fff;font-family:sans-serif;margin:0;padding:40px;text-align:center}
-h1{font-size:40px;margin:0 0 30px}
-#q{width:70%;max-width:640px;font-size:26px;padding:16px 24px;border-radius:14px;border:0;outline:0;background:#1E2A45;color:#fff}
-.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:20px;max-width:900px;margin:40px auto 0}
-a{background:#1E2A45;color:#fff;text-decoration:none;border-radius:16px;padding:26px 10px;font-size:22px;display:block}
-a:hover,a:focus{background:#2A3A5F}
-p{color:#8892A6;margin-top:40px}
+body{background:#10182A;color:#fff;font-family:sans-serif;margin:0;padding:36px 40px;text-align:center}
+h1{font-size:38px;margin:0 0 24px}
+.search{display:flex;justify-content:center;gap:12px;max-width:760px;margin:0 auto}
+#q{flex:1;font-size:24px;padding:15px 22px;border-radius:14px;border:0;outline:0;background:#1E2A45;color:#fff}
+#urlBtn{font-size:20px;padding:15px 22px;border-radius:14px;border:0;background:#3DDC84;color:#10182A;font-weight:bold;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;max-width:920px;margin:34px auto 0}
+.card{position:relative;background:#1E2A45;border-radius:16px}
+.card a{color:#fff;text-decoration:none;padding:26px 12px;font-size:21px;display:block;border-radius:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card a:hover,.card a:focus{background:#2A3A5F}
+.rm{position:absolute;top:6px;right:8px;background:rgba(0,0,0,.35);color:#cbd5e1;border:0;border-radius:50%;width:28px;height:28px;font-size:16px;line-height:28px;cursor:pointer;padding:0}
+.rm:hover{background:#ef4444;color:#fff}
+p{color:#8892A6;margin-top:34px;font-size:16px}
 </style>
 </head>
 <body>
 <h1>TV Browser</h1>
-<form action="https://www.google.com/search"><input id="q" name="q" placeholder="Buscar na web" autocomplete="off"></form>
-<div class="grid">
-<a href="https://www.youtube.com">YouTube</a>
-<a href="https://globo.com">Globo</a>
-<a href="https://globoplay.globo.com">Globoplay</a>
-<a href="https://ge.globo.com">Globo Esporte</a>
-<a href="https://g1.globo.com">G1</a>
-<a href="https://www.uol.com.br">UOL</a>
-<a href="https://www.terra.com.br">Terra</a>
-<a href="https://www.mercadolivre.com.br">Mercado Livre</a>
+<div class="search">
+  <form action="https://www.google.com/search" style="flex:1;display:flex"><input id="q" name="q" placeholder="Buscar no Google" autocomplete="off"></form>
+  <button id="urlBtn" type="button" onclick="if(window.TVB)TVB.openToolbar()">Digitar URL</button>
 </div>
-<p>Botão MENU do controle: digitar endereço</p>
+<div id="grid" class="grid"></div>
+<p>Seta ↑ no topo, botão MENU ou clique em "Digitar URL" para abrir a barra de endereço e favoritos (★)</p>
+<script>
+function renderFavs(){
+  var g=document.getElementById('grid');
+  g.innerHTML='';
+  var list=[];
+  try{if(window.TVB)list=JSON.parse(TVB.getFavorites()||'[]')}catch(e){}
+  list.forEach(function(item){
+    var d=document.createElement('div');d.className='card';
+    var a=document.createElement('a');a.href=item.url;a.textContent=item.title||item.url;
+    var b=document.createElement('button');b.type='button';b.className='rm';b.textContent='×';
+    b.onclick=function(ev){ev.preventDefault();ev.stopPropagation();if(window.TVB)TVB.removeFavorite(item.url)};
+    d.appendChild(a);d.appendChild(b);g.appendChild(d);
+  });
+}
+renderFavs();
+</script>
 </body>
 </html>
