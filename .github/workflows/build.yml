@@ -63,7 +63,8 @@ jobs:
         run: command -v cargo-ndk >/dev/null 2>&1 || cargo install cargo-ndk --locked
 
       - name: Compilar núcleo Rust (armv7 + arm64)
-        run: cargo ndk -t armv7-linux-androideabi -t aarch64-linux-android -p 22 -o app/src/main/jniLibs build --release --manifest-path rust-core/Cargo.toml
+        working-directory: rust-core
+        run: cargo ndk -t armv7-linux-androideabi -t aarch64-linux-android -p 22 -o ../app/src/main/jniLibs build --release
 
       - name: Preparar keystore de assinatura
         env:
