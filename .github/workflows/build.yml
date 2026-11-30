@@ -51,14 +51,12 @@ jobs:
           targets: armv7-linux-androideabi,aarch64-linux-android
 
       - uses: android-actions/setup-android@v4
-        with:
-          packages: |
-            platform-tools
-            ndk;27.2.12479018
 
-      - name: Definir ANDROID_NDK_HOME
+      - name: NDK r27
         run: |
-          [ -d "$ANDROID_HOME/ndk/27.2.12479018" ] || sdkmanager --install "ndk;27.2.12479018" >/dev/null
+          if [ ! -d "$ANDROID_HOME/ndk/27.2.12479018" ]; then
+            (yes || true) | sdkmanager --install "ndk;27.2.12479018" >/dev/null
+          fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Instalar cargo-ndk
