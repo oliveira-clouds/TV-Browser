@@ -6,9 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -36,16 +34,31 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 private val VIDEO_EXT = Regex("\\.(mp4|m3u8|webm|mkv|mpd|avi|mov|ts|m4v)([?#].*)?$", RegexOption.IGNORE_CASE)
-private val STREAM_EXT = Regex("\\.(mp4|m3u8|mpd|webm|mkv)([?#].*)?$", RegexOption.IGNORE_CASE)
+private val STREAM_EXT = Regex("\\.(m3u8|mpd|mp4|mkv|webm)([?#].*)?$", RegexOption.IGNORE_CASE)
+private val SEGMENT_OR_STATIC = Regex("\\.(ts|m4s|aac|vtt|srt|js|mjs|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|json|xml|html?)([?#].*)?$", RegexOption.IGNORE_CASE)
+private val CANDIDATE_HINT = Regex("(m3u8|mpd|hls|dash|manifest|master|playlist|stream|video|media|play|live|vod|chunklist)", RegexOption.IGNORE_CASE)
 private const val HOME_URL = "file:///android_asset/home.html"
+private const val REQ_PLAYER = 901
+
+private data class CapturedStream(
+    val url: String,
+    val mime: String,
+    val referer: String,
+    val origin: String,
+    val capturedAt: Long,
+    val audioUrl: String? = null
+)
 
 private object Favorites {
     private const val PREF = "tvb_prefs"
@@ -123,10 +136,7 @@ class MainActivity : Activity() {
     private lateinit var toolbar: LinearLayout
     private lateinit var input: EditText
     private lateinit var favBtn: Button
-
-    private lateinit var videoHud: LinearLayout
-    private lateinit var videoHudInfo: TextView
-    private lateinit var videoHudProgress: ProgressBar
+    private lateinit var fallbackBar: LinearLayout
 
     private var video: View? = null
     private var exitVideo: WebChromeClient.CustomViewCallback? = null
@@ -134,15 +144,21 @@ class MainActivity : Activity() {
     private var lastBack = 0L
 
     @Volatile private var currentUrl = ""
-    @Volatile private var lastStreamUrl: String? = null
-    @Volatile private var lastStreamReferer: String? = null
-    @Volatile private var lastStreamAt = 0L
+    @Volatile private var lastStream: CapturedStream? = null
+    @Volatile private var ytVideoUrl: String? = null
+    @Volatile private var ytAudioUrl: String? = null
+    @Volatile private var ytStreamAt = 0L
+    @Volatile private var lastUserActionAt = 0L
+    @Volatile private var playerActive = false
     private var ignoreAutoPlayerUntil = 0L
     private var currentTitle = ""
     private var userAgent = ""
 
+    private val failedStreams = ConcurrentHashMap.newKeySet<String>()
+    private val probedUrls = ConcurrentHashMap.newKeySet<String>()
+    private val probeExecutor = Executors.newFixedThreadPool(2)
     private val handler = Handler(Looper.getMainLooper())
-    private val hideVideoHud = Runnable { videoHud.visibility = View.GONE }
+    private val hideFallbackBar = Runnable { fallbackBar.visibility = View.GONE }
 
     inner class WebBridge {
         @JavascriptInterface
@@ -165,36 +181,34 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun onVideoPlaying(videoSrc: String) {
             runOnUiThread {
-                if (System.currentTimeMillis() < ignoreAutoPlayerUntil) return@runOnUiThread
-                val page = currentUrl
-                val isMseSite = page.contains("youtube.com", true) ||
-                    page.contains("youtu.be", true) ||
-                    page.contains("globoplay", true) ||
-                    page.contains("twitch.tv", true)
-
-                val directSrc = videoSrc.takeIf {
-                    it.startsWith("http", true) && STREAM_EXT.containsMatchIn(it) && !it.contains("googlevideo.com", true)
+                if (!canAutoLaunchPlayer()) return@runOnUiThread
+                val direct = videoSrc.takeIf {
+                    it.startsWith("http", true) &&
+                        !it.contains("googlevideo.com", true) &&
+                        !failedStreams.contains(it) &&
+                        (STREAM_EXT.containsMatchIn(it) || it.contains("videoplayback", true))
                 }
-                val sniffedSrc = lastStreamUrl?.takeIf {
-                    !isMseSite && System.currentTimeMillis() - lastStreamAt < 15_000L
-                }
-                val target = directSrc ?: sniffedSrc
-
-                if (target != null) {
-                    wv.evaluateJavascript("window.__tvbPauseAll&&window.__tvbPauseAll()", null)
-                    launchNativePlayer(target, lastStreamReferer ?: page)
+                if (direct != null) {
+                    val mime = inferMime(direct)
+                    launchNativePlayer(CapturedStream(direct, mime, currentUrl, originOf(currentUrl), System.currentTimeMillis()))
                     return@runOnUiThread
                 }
 
-                // Fallback: vídeo fica no WebView em tela cheia + HUD da TV
-                wv.evaluateJavascript("window.__tvbTryFs&&window.__tvbTryFs()", null)
+                if (tryLaunchCapturedStream()) return@runOnUiThread
+
+                // Última tentativa para YouTube via ytInitialPlayerResponse
+                if (isYoutubePage(currentUrl)) {
+                    extractYoutubeStreamAndPlay()
+                } else {
+                    wv.evaluateJavascript("window.__tvbTryFs&&window.__tvbTryFs()", null)
+                }
             }
         }
 
         @JavascriptInterface
         fun onPseudoFullscreen() {
             runOnUiThread {
-                if (video == null) {
+                if (video == null && !tryLaunchCapturedStream()) {
                     pseudoVideo = true
                     enterVideoUi()
                 }
@@ -227,18 +241,15 @@ class MainActivity : Activity() {
                 val u = r.url.toString()
                 if (r.isForMainFrame) {
                     currentUrl = u
-                    lastStreamUrl = null
+                    resetPageStreams()
                     return null
                 }
-                val source = r.requestHeaders?.get("Referer") ?: currentUrl.ifEmpty { u }
-                if (Adblock.check(u, source, Adblock.typeOf(u))) {
+                val referer = r.requestHeaders?.get("Referer") ?: currentUrl.ifEmpty { u }
+                if (Adblock.check(u, referer, Adblock.typeOf(u))) {
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
-                if (STREAM_EXT.containsMatchIn(u) && !u.contains("googlevideo.com", true)) {
-                    lastStreamUrl = u
-                    lastStreamReferer = source
-                    lastStreamAt = System.currentTimeMillis()
-                }
+
+                inspectNetworkRequest(u, r.requestHeaders ?: emptyMap(), referer)
                 return null
             }
 
@@ -249,7 +260,7 @@ class MainActivity : Activity() {
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
                 currentUrl = url
                 currentTitle = ""
-                lastStreamUrl = null
+                resetPageStreams()
                 if (pseudoVideo) exitPseudoVideo()
                 updateBarAndStar()
                 applyCosmetics(url)
@@ -265,6 +276,14 @@ class MainActivity : Activity() {
         wv.webChromeClient = object : WebChromeClient() {
             override fun onShowCustomView(view: View, cb: CustomViewCallback) {
                 if (video != null) { cb.onCustomViewHidden(); return }
+
+                // Se um player embutido (inclusive iframe) entrou em tela cheia e temos stream real,
+                // troca automaticamente para o PlayerActivity nativo!
+                if (canAutoLaunchPlayer() && hasPlayableStream()) {
+                    runCatching { cb.onCustomViewHidden() }
+                    if (tryLaunchCapturedStream()) return
+                }
+
                 pseudoVideo = false
                 video = view; exitVideo = cb
                 wv.visibility = View.GONE
@@ -297,8 +316,8 @@ class MainActivity : Activity() {
         toolbar = buildToolbar()
         toolbar.visibility = View.GONE
 
-        videoHud = buildVideoHud()
-        videoHud.visibility = View.GONE
+        fallbackBar = buildFallbackVideoBar()
+        fallbackBar.visibility = View.GONE
 
         root.addView(wv, FrameLayout.LayoutParams(-1, -1))
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
@@ -308,13 +327,260 @@ class MainActivity : Activity() {
         root.addView(toolbar, FrameLayout.LayoutParams(-1, -2).apply {
             setMargins(dp(10), dp(10), dp(10), 0)
         })
-        root.addView(videoHud, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-            setMargins(dp(36), 0, dp(36), dp(28))
+        root.addView(fallbackBar, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            setMargins(dp(16), 0, dp(16), dp(24))
         })
         setContentView(root)
 
         wv.loadUrl(HOME_URL)
         Adblock.start(this)
+    }
+
+    private fun resetPageStreams() {
+        lastStream = null
+        ytVideoUrl = null
+        ytAudioUrl = null
+        ytStreamAt = 0L
+        probedUrls.clear()
+    }
+
+    private fun inspectNetworkRequest(url: String, headers: Map<String, String>, referer: String) {
+        if (failedStreams.contains(url)) return
+        val origin = headers["Origin"] ?: originOf(referer)
+
+        // 1. YouTube separate DASH/progressive streams
+        if (url.contains("googlevideo.com/videoplayback", true)) {
+            if (url.contains("ump=1", true) || url.contains("sabr=1", true)) return
+            val clean = stripRangeParams(url)
+            val mime = Uri.parse(url).getQueryParameter("mime")?.lowercase() ?: ""
+            if (mime.startsWith("video/")) {
+                ytVideoUrl = clean
+                ytStreamAt = System.currentTimeMillis()
+            } else if (mime.startsWith("audio/")) {
+                ytAudioUrl = clean
+                ytStreamAt = System.currentTimeMillis()
+            }
+            if (ytVideoUrl != null && ytAudioUrl != null && recentUserAction()) {
+                handler.post { if (canAutoLaunchPlayer()) tryLaunchCapturedStream() }
+            }
+            return
+        }
+
+        // 2. Direct HLS / DASH / MP4 URLs (including inside cross-origin iframes)
+        if (!SEGMENT_OR_STATIC.containsMatchIn(url) && !isAdOrPreviewUrl(url)) {
+            val mime = inferMime(url)
+            if (mime.isNotEmpty()) {
+                val stream = CapturedStream(url, mime, referer, origin, System.currentTimeMillis())
+                registerStream(stream)
+                return
+            }
+        }
+
+        // 3. Extensionless candidate stream URLs -> probe Content-Type/magic bytes asynchronously
+        if (!SEGMENT_OR_STATIC.containsMatchIn(url) &&
+            !isAdOrPreviewUrl(url) &&
+            (CANDIDATE_HINT.containsMatchIn(url) ||
+                (headers["Accept"]?.contains("mpegurl", true) == true) ||
+                (headers["Accept"]?.contains("dash", true) == true)) &&
+            probedUrls.size < 30 &&
+            probedUrls.add(url)
+        ) {
+            val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+            probeExecutor.execute {
+                probeExtensionlessStream(url, referer, origin, cookie)
+            }
+        }
+    }
+
+    private fun probeExtensionlessStream(url: String, referer: String, origin: String, cookie: String?) {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 2000
+                readTimeout = 2000
+                requestMethod = "GET"
+                setRequestProperty("Range", "bytes=0-511")
+                if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
+                if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                if (origin.isNotBlank()) setRequestProperty("Origin", origin)
+                if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) return
+            val ct = (conn.contentType ?: "").lowercase()
+            val buf = ByteArray(256)
+            val n = conn.inputStream.use { it.read(buf) }
+            val head = if (n > 0) String(buf, 0, n).trimStart() else ""
+
+            val mime = when {
+                ct.contains("mpegurl") || head.startsWith("#EXTM3U") -> "hls"
+                ct.contains("dash+xml") || head.startsWith("<MPD") -> "dash"
+                ct.startsWith("video/") -> "mp4"
+                else -> ""
+            }
+            if (mime.isEmpty()) return
+            val finalUrl = conn.url?.toString() ?: url
+            if (failedStreams.contains(finalUrl)) return
+            registerStream(CapturedStream(finalUrl, mime, referer, origin, System.currentTimeMillis()))
+        } catch (_: Throwable) {
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun registerStream(stream: CapturedStream) {
+        val cur = lastStream
+        // Prioriza manifesto mestre (.m3u8/.mpd) em relação a mp4 genérico/recente
+        if (cur == null ||
+            stream.mime == "hls" || stream.mime == "dash" ||
+            (cur.mime == "mp4" && System.currentTimeMillis() - cur.capturedAt > 3000L)
+        ) {
+            lastStream = stream
+        }
+        // Se o usuário acabou de clicar em um player (ex: dentro de iframe), abre o player nativo direto
+        if (recentUserAction() && (stream.mime == "hls" || stream.mime == "dash" || stream.mime == "mp4")) {
+            handler.post {
+                if (canAutoLaunchPlayer() && !isYoutubePage(currentUrl)) {
+                    tryLaunchCapturedStream()
+                }
+            }
+        }
+    }
+
+    private fun recentUserAction() = System.currentTimeMillis() - lastUserActionAt < 12_000L
+
+    private fun canAutoLaunchPlayer() = !playerActive && System.currentTimeMillis() >= ignoreAutoPlayerUntil
+
+    private fun hasPlayableStream(): Boolean {
+        val s = lastStream
+        if (s != null && !failedStreams.contains(s.url) && System.currentTimeMillis() - s.capturedAt < 120_000L) {
+            return true
+        }
+        val v = ytVideoUrl
+        val a = ytAudioUrl
+        return v != null && a != null && !failedStreams.contains(v) && System.currentTimeMillis() - ytStreamAt < 120_000L
+    }
+
+    private fun tryLaunchCapturedStream(): Boolean {
+        if (!canAutoLaunchPlayer()) return false
+        val s = lastStream
+        if (s != null && !failedStreams.contains(s.url) && System.currentTimeMillis() - s.capturedAt < 120_000L) {
+            launchNativePlayer(s)
+            return true
+        }
+        val v = ytVideoUrl
+        val a = ytAudioUrl
+        if (v != null && a != null && !failedStreams.contains(v) && System.currentTimeMillis() - ytStreamAt < 120_000L) {
+            launchNativePlayer(CapturedStream(v, "mp4", currentUrl, originOf(currentUrl), ytStreamAt, audioUrl = a))
+            return true
+        }
+        return false
+    }
+
+    private fun extractYoutubeStreamAndPlay() {
+        wv.evaluateJavascript(
+            "(function(){try{var p=window.ytInitialPlayerResponse;if(!p||!p.streamingData)return '';" +
+                "var sd=p.streamingData;" +
+                "if(sd.hlsManifestUrl)return JSON.stringify({type:'hls',url:sd.hlsManifestUrl});" +
+                "var fmts=(sd.formats||[]).filter(function(f){return f.url&&f.mimeType&&f.mimeType.indexOf('video/mp4')>=0});" +
+                "fmts.sort(function(a,b){return (b.height||0)-(a.height||0)});" +
+                "if(fmts.length)return JSON.stringify({type:'mp4',url:fmts[0].url});" +
+                "return ''}catch(e){return ''}})()"
+        ) { res ->
+            val raw = res?.let {
+                try { org.json.JSONTokener(it).nextValue() as? String } catch (_: Throwable) { null }
+            }.orEmpty()
+            if (raw.isNotBlank()) {
+                try {
+                    val obj = JSONObject(raw)
+                    val u = obj.optString("url")
+                    val t = obj.optString("type", "mp4")
+                    if (u.startsWith("http") && !failedStreams.contains(u) && canAutoLaunchPlayer()) {
+                        launchNativePlayer(CapturedStream(u, t, currentUrl, originOf(currentUrl), System.currentTimeMillis()))
+                        return@evaluateJavascript
+                    }
+                } catch (_: Throwable) { }
+            }
+            if (!tryLaunchCapturedStream()) {
+                wv.evaluateJavascript("window.__tvbTryFs&&window.__tvbTryFs()", null)
+            }
+        }
+    }
+
+    private fun inferMime(url: String): String {
+        val clean = url.substringBefore('?').substringBefore('#').lowercase()
+        return when {
+            clean.endsWith(".m3u8") || url.contains(".m3u8", true) -> "hls"
+            clean.endsWith(".mpd") || url.contains(".mpd", true) -> "dash"
+            clean.endsWith(".mp4") || clean.endsWith(".mkv") || clean.endsWith(".webm") -> "mp4"
+            else -> ""
+        }
+    }
+
+    private fun isAdOrPreviewUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return u.contains("/ads/") || u.contains("doubleclick") || u.contains("preview") ||
+            u.contains("thumbnail") || u.contains("beacon")
+    }
+
+    private fun isYoutubePage(url: String) =
+        url.contains("youtube.com", true) || url.contains("youtu.be", true)
+
+    private fun stripRangeParams(url: String): String {
+        val parsed = Uri.parse(url)
+        val b = parsed.buildUpon().clearQuery()
+        for (name in parsed.queryParameterNames) {
+            if (name != "range" && name != "rn" && name != "rbuf") {
+                parsed.getQueryParameters(name).forEach { v -> b.appendQueryParameter(name, v) }
+            }
+        }
+        return b.build().toString()
+    }
+
+    private fun originOf(url: String): String {
+        return try {
+            val u = Uri.parse(url)
+            if (u.scheme != null && u.host != null) "${u.scheme}://${u.host}" else ""
+        } catch (_: Throwable) { "" }
+    }
+
+    private fun launchNativePlayer(stream: CapturedStream) {
+        if (playerActive) return
+        playerActive = true
+        ignoreAutoPlayerUntil = System.currentTimeMillis() + 5000L
+        wv.evaluateJavascript("window.__tvbPauseAll&&window.__tvbPauseAll()", null)
+        wv.onPause()
+
+        val cookie = runCatching { CookieManager.getInstance().getCookie(stream.url) }.getOrNull()
+        val intent = Intent(this, PlayerActivity::class.java)
+            .setData(Uri.parse(stream.url))
+            .putExtra("mime", stream.mime)
+            .putExtra("referer", stream.referer)
+            .putExtra("origin", stream.origin)
+            .putExtra("ua", userAgent)
+            .putExtra("title", currentTitle.ifBlank { short(currentUrl) })
+        if (!stream.audioUrl.isNullOrBlank()) intent.putExtra("audio_url", stream.audioUrl)
+        if (!cookie.isNullOrBlank()) intent.putExtra("cookie", cookie)
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQ_PLAYER)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PLAYER) {
+            playerActive = false
+            ignoreAutoPlayerUntil = System.currentTimeMillis() + 5000L
+            wv.onResume()
+            if (resultCode == RESULT_CANCELED) {
+                data?.getStringExtra("failed_url")?.let { failedStreams.add(it) }
+                if (lastStream?.url in failedStreams) lastStream = null
+                if (ytVideoUrl in failedStreams) { ytVideoUrl = null; ytAudioUrl = null }
+                // Volta para tela cheia no WebView com controles TV caso o stream não seja compatível
+                wv.evaluateJavascript("window.__tvbTryFs&&window.__tvbTryFs()", null)
+            }
+        }
     }
 
     private fun buildToolbar(): LinearLayout {
@@ -408,40 +674,45 @@ class MainActivity : Activity() {
         return box
     }
 
-    private fun buildVideoHud(): LinearLayout {
+    private fun buildFallbackVideoBar(): LinearLayout {
         val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = pillBg(0xCC0E1525.toInt(), 0x44FFFFFF)
-            setPadding(dp(20), dp(14), dp(20), dp(14))
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = pillBg(0xD80E1525.toInt(), 0x55FFFFFF)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
         }
-        videoHudProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 1000
-            val bg = GradientDrawable().apply { setColor(0x44FFFFFF); cornerRadius = dp(4).toFloat() }
-            val fg = ClipDrawable(
-                GradientDrawable().apply { setColor(0xFF3DDC84.toInt()); cornerRadius = dp(4).toFloat() },
-                Gravity.LEFT,
-                ClipDrawable.HORIZONTAL
-            )
-            progressDrawable = LayerDrawable(arrayOf(bg, fg)).apply {
-                setId(0, android.R.id.background)
-                setId(1, android.R.id.progress)
+
+        fun fbBtn(label: String, onClick: () -> Unit) = Button(this).apply {
+            text = label
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            isAllCaps = false
+            isFocusable = true
+            isFocusableInTouchMode = false
+            background = pillBg(0xFF243252.toInt(), 0x44FFFFFF)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            minWidth = 0; minimumWidth = 0
+            setOnFocusChangeListener { v, has ->
+                v.background = pillBg(
+                    if (has) 0xFF2F4575.toInt() else 0xFF243252.toInt(),
+                    if (has) 0xFF3DDC84.toInt() else 0x44FFFFFF
+                )
+                if (has) showFallbackControls()
+            }
+            setOnClickListener {
+                showFallbackControls()
+                onClick()
             }
         }
-        videoHudInfo = TextView(this).apply {
-            text = "▶ Vídeo em tela cheia"
-            setTextColor(Color.WHITE)
-            textSize = 14f
-        }
-        val hint = TextView(this).apply {
-            text = "OK: Play/Pause  •  ←/→: ±10s  •  ↑/↓: Velocidade  •  BACK: Sair"
-            setTextColor(0xFF94A3B8.toInt())
-            textSize = 12f
-        }
-        box.addView(videoHudInfo)
-        box.addView(videoHudProgress, LinearLayout.LayoutParams(-1, dp(7)).apply {
-            topMargin = dp(8); bottomMargin = dp(6)
-        })
-        box.addView(hint)
+
+        val gap = dp(8)
+        box.addView(fbBtn("⏮ -10s") { runVideoAction("v.currentTime=Math.max(0,(v.currentTime||0)-10)", KeyEvent.KEYCODE_MEDIA_REWIND) },
+            LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
+        box.addView(fbBtn("⏯ Play/Pause") { runVideoAction("if(v.paused){v.play()}else{v.pause()}", KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) },
+            LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
+        box.addView(fbBtn("⏩ +10s") { runVideoAction("v.currentTime=(v.currentTime||0)+10", KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) },
+            LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
+        box.addView(fbBtn("✕ Sair") { exitFullscreenFallback() })
         return box
     }
 
@@ -462,24 +733,10 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- navegação e vídeo ----------
-
     private fun openVideo(url: String): Boolean {
         if (!VIDEO_EXT.containsMatchIn(url)) return false
-        launchNativePlayer(url, currentUrl)
+        launchNativePlayer(CapturedStream(url, inferMime(url), currentUrl, originOf(currentUrl), System.currentTimeMillis()))
         return true
-    }
-
-    private fun launchNativePlayer(url: String, referer: String) {
-        ignoreAutoPlayerUntil = System.currentTimeMillis() + 4000L
-        val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
-        val intent = Intent(this, PlayerActivity::class.java)
-            .setData(Uri.parse(url))
-            .putExtra("referer", referer)
-            .putExtra("ua", userAgent)
-            .putExtra("title", currentTitle.ifBlank { short(referer) })
-        if (!cookie.isNullOrBlank()) intent.putExtra("cookie", cookie)
-        startActivity(intent)
     }
 
     private fun enterVideoUi() {
@@ -488,25 +745,47 @@ class MainActivity : Activity() {
         cursor.visibility = View.GONE
         bar.visibility = View.GONE
         toolbar.visibility = View.GONE
-        videoHud.bringToFront()
-        showVideoHud("▶ Controle da TV ativo", 0)
+        showFallbackControls()
     }
 
     private fun leaveVideoUi() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        handler.removeCallbacks(hideVideoHud)
-        videoHud.visibility = View.GONE
+        handler.removeCallbacks(hideFallbackBar)
+        fallbackBar.visibility = View.GONE
         cursor.visibility = View.VISIBLE
         bar.visibility = View.VISIBLE
     }
 
-    private fun showVideoHud(info: String, permille: Int) {
-        videoHudInfo.text = info
-        videoHudProgress.progress = permille.coerceIn(0, 1000)
-        videoHud.visibility = View.VISIBLE
-        videoHud.bringToFront()
-        handler.removeCallbacks(hideVideoHud)
-        handler.postDelayed(hideVideoHud, 3500)
+    private fun showFallbackControls() {
+        fallbackBar.visibility = View.VISIBLE
+        fallbackBar.bringToFront()
+        if (fallbackBar.focusedChild == null && fallbackBar.childCount > 1) {
+            fallbackBar.getChildAt(1).requestFocus()
+        }
+        handler.removeCallbacks(hideFallbackBar)
+        handler.postDelayed(hideFallbackBar, 4000)
+    }
+
+    private fun exitFullscreenFallback() {
+        if (video != null) exitVideo?.onCustomViewHidden() else exitPseudoVideo()
+    }
+
+    private fun runVideoAction(actionJs: String, fallbackKeyCode: Int) {
+        val js = "(function(){var v=window.__tvbFindVid?window.__tvbFindVid():document.querySelector('video');" +
+            "if(!v)return 'NO_VID';" + actionJs + ";return 'OK'})()"
+        wv.evaluateJavascript(js) { res ->
+            val raw = res?.trim('"') ?: ""
+            if (raw == "NO_VID" || raw == "null" || raw.isEmpty()) {
+                if (fallbackKeyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                    val target = video ?: wv
+                    val now = SystemClock.uptimeMillis()
+                    val d = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, target.width / 2f, target.height / 2f, 0)
+                    val u = MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, target.width / 2f, target.height / 2f, 0)
+                    target.dispatchTouchEvent(d); target.dispatchTouchEvent(u)
+                    d.recycle(); u.recycle()
+                }
+            }
+        }
     }
 
     private fun applyCosmetics(url: String) {
@@ -522,7 +801,6 @@ class MainActivity : Activity() {
                 "__tvb($css)", null)
     }
 
-    /** Coleta classes/ids da página para o motor aplicar as regras genéricas (##.classe). */
     private fun probeGeneric(url: String) {
         wv.evaluateJavascript(
             "(function(){var c=[],i=[],e=document.querySelectorAll('[class],[id]');" +
@@ -542,17 +820,13 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Observa vídeos HTML5, tenta abrir stream no ExoPlayer e esconde controles web na tela cheia. */
     private fun installVideoWatcher() {
         wv.evaluateJavascript(
             "(function(){if(window.__tvbVidInit)return;window.__tvbVidInit=1;" +
                 "var st=document.createElement('style');" +
                 "st.textContent='video.__tvb_fs{position:fixed!important;inset:0!important;top:0!important;left:0!important;" +
                 "width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;" +
-                "z-index:2147483647!important;background:#000!important;object-fit:contain!important}" +
-                "video::-webkit-media-controls,video::-webkit-media-controls-enclosure{display:none!important}" +
-                ":fullscreen .ytp-chrome-top,:fullscreen .ytp-chrome-bottom,:fullscreen .ytp-gradient-top,:fullscreen .ytp-gradient-bottom," +
-                ":-webkit-full-screen .ytp-chrome-top,:-webkit-full-screen .ytp-chrome-bottom{opacity:0!important;pointer-events:none!important}';" +
+                "z-index:2147483647!important;background:#000!important;object-fit:contain!important}';" +
                 "(document.head||document.documentElement).appendChild(st);" +
                 "window.__tvbFindVid=function(){var best=null,area=0;" +
                 "function scan(doc){try{doc.querySelectorAll('video').forEach(function(v){" +
@@ -619,7 +893,12 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    // ---------- teclas do controle (intercepta antes da WebView!) ----------
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_UP) {
+            lastUserActionAt = System.currentTimeMillis()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
@@ -639,9 +918,24 @@ class MainActivity : Activity() {
             return super.dispatchKeyEvent(event)
         }
 
+        // Modo fallback WebView em tela cheia: barra com botões reais focáveis por D-pad
         if (video != null || pseudoVideo) {
-            if (down && videoKey(code, event.repeatCount)) return true
-            if (up && isDpadOrBack(code)) return true
+            if (down) {
+                if (code == KeyEvent.KEYCODE_BACK) {
+                    exitFullscreenFallback()
+                    return true
+                }
+                if (fallbackBar.visibility != View.VISIBLE &&
+                    (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER ||
+                        code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                        code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN ||
+                        code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                ) {
+                    showFallbackControls()
+                    return true
+                }
+                showFallbackControls()
+            }
             return super.dispatchKeyEvent(event)
         }
 
@@ -667,7 +961,10 @@ class MainActivity : Activity() {
                 return true
             }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                if (down && event.repeatCount == 0) cursor.click()
+                if (down && event.repeatCount == 0) {
+                    lastUserActionAt = System.currentTimeMillis()
+                    cursor.click()
+                }
                 return true
             }
             KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
@@ -679,7 +976,12 @@ class MainActivity : Activity() {
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                if (down) wv.evaluateJavascript("(function(){var v=window.__tvbFindVid&&window.__tvbFindVid();if(v){v.paused?v.play():v.pause()}})()", null)
+                if (down) {
+                    lastUserActionAt = System.currentTimeMillis()
+                    if (!tryLaunchCapturedStream()) {
+                        wv.evaluateJavascript("(function(){var v=window.__tvbFindVid&&window.__tvbFindVid();if(v){v.paused?v.play():v.pause()}})()", null)
+                    }
+                }
                 return true
             }
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SEARCH, KeyEvent.KEYCODE_BOOKMARK -> {
@@ -699,76 +1001,9 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
 
-    private fun isDpadOrBack(code: Int) = code == KeyEvent.KEYCODE_DPAD_UP ||
-        code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_DPAD_LEFT ||
-        code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_DPAD_CENTER ||
-        code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_BACK ||
-        code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_MEDIA_REWIND ||
-        code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
-
-    /** Controla vídeo HTML5 em tela cheia e atualiza o HUD nativo da TV. */
-    private fun videoKey(k: Int, repeat: Int): Boolean {
-        val step = if (repeat > 2) 30 else 10
-        val actionJs = when (k) {
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
-            KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ->
-                "if(v.paused){v.play()}else{v.pause()}"
-            KeyEvent.KEYCODE_MEDIA_PLAY -> "v.play()"
-            KeyEvent.KEYCODE_MEDIA_PAUSE -> "v.pause()"
-            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND ->
-                "v.currentTime=Math.max(0,(v.currentTime||0)-$step)"
-            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ->
-                "v.currentTime=(v.currentTime||0)+$step"
-            KeyEvent.KEYCODE_DPAD_UP ->
-                "v.playbackRate=Math.min(3,(v.playbackRate||1)+0.25)"
-            KeyEvent.KEYCODE_DPAD_DOWN ->
-                "v.playbackRate=Math.max(0.5,(v.playbackRate||1)-0.25)"
-            KeyEvent.KEYCODE_BACK -> {
-                if (video != null) exitVideo?.onCustomViewHidden() else exitPseudoVideo()
-                return true
-            }
-            else -> return false
-        }
-
-        val js = "(function(){var v=window.__tvbFindVid?window.__tvbFindVid():document.querySelector('video');" +
-            "if(!v)return 'NO_VID';" +
-            actionJs + ";" +
-            "var d=isFinite(v.duration)?v.duration:0,c=v.currentTime||0,r=v.playbackRate||1;" +
-            "return (v.paused?'0':'1')+'|'+Math.floor(c)+'|'+Math.floor(d)+'|'+r.toFixed(2)})()"
-
-        wv.evaluateJavascript(js) { res ->
-            val raw = res?.trim('"') ?: ""
-            if (raw == "NO_VID" || raw == "null" || raw.isEmpty()) {
-                // Fallback para iframe cross-origin: simula toque central no play/pause
-                if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
-                    val target = video ?: wv
-                    val now = SystemClock.uptimeMillis()
-                    val cx = target.width / 2f
-                    val cy = target.height / 2f
-                    val d = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0)
-                    val u = MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, cx, cy, 0)
-                    target.dispatchTouchEvent(d); target.dispatchTouchEvent(u)
-                    d.recycle(); u.recycle()
-                }
-                showVideoHud("▶ Controle enviado ao player", 0)
-                return@evaluateJavascript
-            }
-            val p = raw.split('|')
-            if (p.size == 4) {
-                val playing = p[0] == "1"
-                val cur = p[1].toLongOrNull() ?: 0L
-                val dur = p[2].toLongOrNull() ?: 0L
-                val spd = p[3]
-                val fmt = { s: Long ->
-                    val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60
-                    if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
-                }
-                val timeStr = if (dur > 0) "${fmt(cur)} / ${fmt(dur)}" else fmt(cur)
-                val pct = if (dur > 0) ((cur * 1000L) / dur).toInt() else 0
-                showVideoHud("${if (playing) "▶ Reproduzindo" else "⏸ Pausado"}    $timeStr    ${spd}x", pct)
-            }
-        }
-        return true
+    override fun onResume() {
+        super.onResume()
+        wv.onResume()
     }
 
     override fun onPause() {
@@ -779,6 +1014,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
+        probeExecutor.shutdownNow()
         cursor.stopAll()
         wv.destroy()
     }

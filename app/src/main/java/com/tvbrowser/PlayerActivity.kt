@@ -1,11 +1,17 @@
 package com.tvbrowser
 
 import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -19,7 +25,6 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
-import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -29,15 +34,21 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import kotlin.math.min
 
 /**
- * Player nativo (ExoPlayer) otimizado para controle remoto de TV:
+ * Player nativo (Media3 ExoPlayer) otimizado para controle remoto de Android TV:
+ * - Suporta HLS (.m3u8), DASH (.mpd), progressivo (.mp4) e faixas separadas (MergingMediaSource).
+ * - Repassa Referer, Origin, Cookie e User-Agent capturados do WebView.
  * - OK / PLAY_PAUSE: pausa ou retoma
- * - ← / →: volta ou avança 10 s (30 s se segurar)
- * - ↑ / ↓: ajusta velocidade (0.5x até 3.0x)
- * - BACK: sai do player
+ * - ← / →: volta ou avança 10 s (30 s ao segurar)
+ * - ↑ / ↓: velocidade (0.5x até 3.0x)
+ * - BACK: sai devolvendo resultado ao navegador
  */
 @OptIn(UnstableApi::class)
 class PlayerActivity : Activity() {
@@ -47,6 +58,11 @@ class PlayerActivity : Activity() {
     private lateinit var hudTitle: TextView
     private lateinit var hudInfo: TextView
     private lateinit var hudProgress: ProgressBar
+
+    private lateinit var audioManager: AudioManager
+    private var focusRequest: AudioFocusRequest? = null
+    private var streamUrl: String = ""
+    private var playbackStarted = false
 
     private val handler = Handler(Looper.getMainLooper())
     private val hideHud = Runnable {
@@ -61,22 +77,42 @@ class PlayerActivity : Activity() {
         }
     }
 
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (!::player.isInitialized) return@OnAudioFocusChangeListener
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                player.playWhenReady = false
+                showHud()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> player.volume = 0.3f
+            AudioManager.AUDIOFOCUS_GAIN -> player.volume = 1.0f
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
         val uri: Uri = intent.data ?: run { finish(); return }
+        streamUrl = uri.toString()
+        val audioUrl = intent.getStringExtra("audio_url")
+        val mimeHint = intent.getStringExtra("mime") ?: ""
         val referer = intent.getStringExtra("referer")
+        val origin = intent.getStringExtra("origin")
         val ua = intent.getStringExtra("ua")
         val cookie = intent.getStringExtra("cookie")
         val title = intent.getStringExtra("title")?.takeIf { it.isNotBlank() } ?: "Reproduzindo vídeo"
 
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        requestFocus()
+
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             setOnClickListener {
-                if (hudBox.visibility == View.VISIBLE) {
-                    player.playWhenReady = !player.playWhenReady
+                if (::player.isInitialized) {
+                    if (hudBox.visibility == View.VISIBLE) player.playWhenReady = !player.playWhenReady
+                    showHud()
                 }
-                showHud()
             }
         }
         surface = SurfaceView(this)
@@ -90,6 +126,7 @@ class PlayerActivity : Activity() {
 
         val headers = linkedMapOf<String, String>()
         if (!referer.isNullOrBlank()) headers["Referer"] = referer
+        if (!origin.isNullOrBlank()) headers["Origin"] = origin
         if (!cookie.isNullOrBlank()) headers["Cookie"] = cookie
 
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -99,15 +136,39 @@ class PlayerActivity : Activity() {
         if (!ua.isNullOrBlank()) httpFactory.setUserAgent(ua)
         if (headers.isNotEmpty()) httpFactory.setDefaultRequestProperties(headers)
 
-        val url = uri.toString().substringBefore('?').substringBefore('#')
-        val mime = when {
-            url.endsWith(".m3u8", true) -> MimeTypes.APPLICATION_M3U8
-            url.endsWith(".mpd", true) -> MimeTypes.APPLICATION_MPD
-            else -> null
+        val cleanPath = streamUrl.substringBefore('?').substringBefore('#').lowercase()
+        val isHls = mimeHint == "hls" || cleanPath.endsWith(".m3u8") || streamUrl.contains(".m3u8", true)
+        val isDash = mimeHint == "dash" || cleanPath.endsWith(".mpd") || streamUrl.contains(".mpd", true)
+
+        val mediaSource = when {
+            !audioUrl.isNullOrBlank() -> {
+                val videoSrc = ProgressiveMediaSource.Factory(httpFactory)
+                    .createMediaSource(MediaItem.fromUri(uri))
+                val audioSrc = ProgressiveMediaSource.Factory(httpFactory)
+                    .createMediaSource(MediaItem.fromUri(Uri.parse(audioUrl)))
+                MergingMediaSource(true, videoSrc, audioSrc)
+            }
+            isHls -> {
+                HlsMediaSource.Factory(httpFactory)
+                    .setAllowChunklessPreparation(true)
+                    .createMediaSource(
+                        MediaItem.Builder().setUri(uri).setMimeType(MimeTypes.APPLICATION_M3U8).build()
+                    )
+            }
+            isDash -> {
+                DashMediaSource.Factory(httpFactory)
+                    .createMediaSource(
+                        MediaItem.Builder().setUri(uri).setMimeType(MimeTypes.APPLICATION_MPD).build()
+                    )
+            }
+            else -> {
+                DefaultMediaSourceFactory(this)
+                    .setDataSourceFactory(httpFactory)
+                    .createMediaSource(MediaItem.fromUri(uri))
+            }
         }
 
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(httpFactory))
             .setLoadControl(
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(15000, 30000, 1500, 2000)
@@ -121,24 +182,62 @@ class PlayerActivity : Activity() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) playbackStarted = true
                 refreshHudText()
                 if (!isPlaying && player.playbackState == Player.STATE_READY) showHud()
             }
 
             override fun onPlaybackStateChanged(state: Int) {
                 refreshHudText()
-                if (state == Player.STATE_ENDED) finish()
+                if (state == Player.STATE_ENDED) {
+                    setResult(RESULT_OK)
+                    finish()
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                Toast.makeText(this@PlayerActivity, "Erro ao reproduzir o vídeo", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this@PlayerActivity,
+                    if (playbackStarted) "Conexão do vídeo interrompida" else "Stream incompatível, voltando ao site",
+                    Toast.LENGTH_SHORT
+                ).show()
+                setResult(RESULT_CANCELED, Intent().putExtra("failed_url", streamUrl))
                 finish()
             }
         })
-        player.setMediaItem(MediaItem.Builder().setUri(uri).setMimeType(mime).build())
+        player.setMediaSource(mediaSource)
         player.prepare()
         player.playWhenReady = true
+        setResult(RESULT_OK)
         showHud()
+    }
+
+    private fun requestFocus() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener(audioFocusListener)
+                .build()
+            focusRequest = req
+            audioManager.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(audioFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        }
+    }
+
+    private fun abandonFocus() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(audioFocusListener)
+        }
     }
 
     private fun buildHud(title: String): LinearLayout {
@@ -179,7 +278,7 @@ class PlayerActivity : Activity() {
         }
 
         val hint = TextView(this).apply {
-            text = "OK: Play/Pause  •  ←/→: ±10s  •  ↑/↓: Velocidade  •  BACK: Sair"
+            text = "OK: Play/Pause  •  ←/→: ±10s (segure: ±30s)  •  ↑/↓: Velocidade  •  BACK: Sair"
             setTextColor(0xFF94A3B8.toInt())
             textSize = 12f
         }
@@ -214,14 +313,15 @@ class PlayerActivity : Activity() {
         if (!::player.isInitialized) return
         val pos = player.currentPosition.coerceAtLeast(0)
         val dur = player.duration
+        val live = player.isCurrentMediaItemLive || dur <= 0
         val state = when {
-            player.playbackState == Player.STATE_BUFFERING -> "⏳ Carregando"
+            player.playbackState == Player.STATE_BUFFERING -> "⏳ Carregando stream"
             player.playWhenReady -> "▶ Reproduzindo"
             else -> "⏸ Pausado"
         }
-        val timeText = if (dur > 0) "${fmt(pos)} / ${fmt(dur)}" else "${fmt(pos)} • AO VIVO"
+        val timeText = if (!live) "${fmt(pos)} / ${fmt(dur)}" else "${fmt(pos)} • AO VIVO"
         hudInfo.text = "$state    $timeText    %.2fx".format(player.playbackParameters.speed)
-        hudProgress.progress = if (dur > 0) ((pos * 1000L) / dur).toInt().coerceIn(0, 1000) else 0
+        hudProgress.progress = if (!live) ((pos * 1000L) / dur).toInt().coerceIn(0, 1000) else 1000
     }
 
     private fun showHud() {
@@ -230,13 +330,13 @@ class PlayerActivity : Activity() {
         handler.removeCallbacks(hideHud)
         handler.removeCallbacks(tickHud)
         handler.postDelayed(tickHud, 500)
-        if (player.playWhenReady) handler.postDelayed(hideHud, 3500)
+        if (::player.isInitialized && player.playWhenReady) handler.postDelayed(hideHud, 3500)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action != KeyEvent.ACTION_DOWN) {
-            return super.dispatchKeyEvent(event)
-        }
+        if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
+        if (!::player.isInitialized) return super.dispatchKeyEvent(event)
+
         val jump = if (event.repeatCount > 2) 30_000L else 10_000L
         when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
@@ -255,6 +355,7 @@ class PlayerActivity : Activity() {
             KeyEvent.KEYCODE_DPAD_DOWN ->
                 player.setPlaybackSpeed((player.playbackParameters.speed - 0.25f).coerceAtLeast(0.5f))
             KeyEvent.KEYCODE_BACK -> {
+                setResult(RESULT_OK)
                 finish()
                 return true
             }
@@ -274,6 +375,7 @@ class PlayerActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
+        abandonFocus()
         if (::player.isInitialized) player.release()
     }
 }
