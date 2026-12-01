@@ -53,6 +53,8 @@ internal object PlayerSession {
     val failedUrls = ConcurrentHashMap.newKeySet<String>()
     @Volatile var active = false
     @Volatile var cooldownUntil = 0L
+
+    fun hasFailed(url: String?): Boolean = !url.isNullOrEmpty() && failedUrls.contains(url)
 }
 
 private data class CapturedStream(
@@ -184,7 +186,7 @@ class MainActivity : Activity() {
                 val direct = videoSrc.takeIf {
                     it.startsWith("http", true) &&
                         !it.contains("googlevideo.com", true) &&
-                        !PlayerSession.failedUrls.contains(it) &&
+                        !PlayerSession.hasFailed(it) &&
                         STREAM_EXT.containsMatchIn(it)
                 }
                 if (direct != null) {
@@ -338,7 +340,7 @@ class MainActivity : Activity() {
     }
 
     private fun inspectNetworkRequest(url: String, headers: Map<String, String>, referer: String) {
-        if (PlayerSession.failedUrls.contains(url)) return
+        if (PlayerSession.hasFailed(url)) return
         val origin = headers["Origin"] ?: originOf(referer)
 
         // 1. YouTube fluxos separados (ignorando SABR/UMP)
@@ -412,7 +414,7 @@ class MainActivity : Activity() {
             }
             if (mime.isEmpty()) return
             val finalUrl = conn.url?.toString() ?: url
-            if (PlayerSession.failedUrls.contains(finalUrl)) return
+            if (PlayerSession.hasFailed(finalUrl)) return
             registerStream(CapturedStream(finalUrl, mime, referer, origin, System.currentTimeMillis()))
         } catch (_: Throwable) {
         } finally {
@@ -444,24 +446,24 @@ class MainActivity : Activity() {
 
     private fun hasPlayableStream(): Boolean {
         val s = lastStream
-        if (s != null && !PlayerSession.failedUrls.contains(s.url) && System.currentTimeMillis() - s.capturedAt < 120_000L) {
+        if (s != null && !PlayerSession.hasFailed(s.url) && System.currentTimeMillis() - s.capturedAt < 120_000L) {
             return true
         }
         val v = ytVideoUrl
         val a = ytAudioUrl
-        return v != null && a != null && !PlayerSession.failedUrls.contains(v) && System.currentTimeMillis() - ytStreamAt < 120_000L
+        return v != null && a != null && !PlayerSession.hasFailed(v) && !PlayerSession.hasFailed(a) && System.currentTimeMillis() - ytStreamAt < 120_000L
     }
 
     private fun tryLaunchCapturedStream(): Boolean {
         if (!canAutoLaunchPlayer()) return false
         val s = lastStream
-        if (s != null && !PlayerSession.failedUrls.contains(s.url) && System.currentTimeMillis() - s.capturedAt < 120_000L) {
+        if (s != null && !PlayerSession.hasFailed(s.url) && System.currentTimeMillis() - s.capturedAt < 120_000L) {
             launchNativePlayer(s)
             return true
         }
         val v = ytVideoUrl
         val a = ytAudioUrl
-        if (v != null && a != null && !PlayerSession.failedUrls.contains(v) && System.currentTimeMillis() - ytStreamAt < 120_000L) {
+        if (v != null && a != null && !PlayerSession.hasFailed(v) && !PlayerSession.hasFailed(a) && System.currentTimeMillis() - ytStreamAt < 120_000L) {
             launchNativePlayer(CapturedStream(v, "mp4", currentUrl, originOf(currentUrl), ytStreamAt, audioUrl = a))
             return true
         }
@@ -486,7 +488,7 @@ class MainActivity : Activity() {
                     val obj = JSONObject(raw)
                     val u = obj.optString("url")
                     val t = obj.optString("type", "mp4")
-                    if (u.startsWith("http") && !PlayerSession.failedUrls.contains(u) && canAutoLaunchPlayer()) {
+                    if (u.startsWith("http") && !PlayerSession.hasFailed(u) && canAutoLaunchPlayer()) {
                         launchNativePlayer(CapturedStream(u, t, currentUrl, originOf(currentUrl), System.currentTimeMillis()))
                         return@evaluateJavascript
                     }
@@ -685,6 +687,7 @@ class MainActivity : Activity() {
 
     private fun openVideo(url: String): Boolean {
         if (!VIDEO_EXT.containsMatchIn(url)) return false
+        if (PlayerSession.hasFailed(url) || !canAutoLaunchPlayer()) return false
         launchNativePlayer(CapturedStream(url, inferMime(url), currentUrl, originOf(currentUrl), System.currentTimeMillis()))
         return true
     }
@@ -887,8 +890,12 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         wv.onResume()
-        if (lastStream?.url in PlayerSession.failedUrls) lastStream = null
-        if (ytVideoUrl in PlayerSession.failedUrls) { ytVideoUrl = null; ytAudioUrl = null }
+        PlayerSession.active = false
+        if (PlayerSession.hasFailed(lastStream?.url)) lastStream = null
+        if (PlayerSession.hasFailed(ytVideoUrl) || PlayerSession.hasFailed(ytAudioUrl)) {
+            ytVideoUrl = null
+            ytAudioUrl = null
+        }
     }
 
     override fun onPause() {
