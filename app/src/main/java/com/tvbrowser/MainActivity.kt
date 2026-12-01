@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -47,6 +48,7 @@ private val VIDEO_EXT = Regex("\\.(mp4|m3u8|webm|mkv|mpd|avi|mov|ts|m4v)([?#].*)
 private val STREAM_EXT = Regex("\\.(m3u8|mpd|mp4|mkv|webm)([?#].*)?$", RegexOption.IGNORE_CASE)
 private val SEGMENT_OR_STATIC = Regex("\\.(ts|m4s|aac|vtt|srt|js|mjs|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|json|xml|html?)([?#].*)?$", RegexOption.IGNORE_CASE)
 private val CANDIDATE_HINT = Regex("(m3u8|mpd|hls|dash|manifest|master|playlist|stream|live|vod|chunklist)", RegexOption.IGNORE_CASE)
+private val KNOWN_AD_HOST_OR_PATH = Regex("(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google|popads\\.net|popcash\\.net|propellerads|exoclick|juicyads|trafficjunky|adsterra|monetag|taboola\\.com|outbrain\\.com|/pagead/|/vast|/vmap)", RegexOption.IGNORE_CASE)
 private const val HOME_URL = "file:///android_asset/home.html"
 
 internal object PlayerSession {
@@ -227,6 +229,8 @@ class MainActivity : Activity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             mediaPlaybackRequiresUserGesture = false
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(true)
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             useWideViewPort = true
             loadWithOverviewMode = true
@@ -245,7 +249,7 @@ class MainActivity : Activity() {
                     return null
                 }
                 val referer = r.requestHeaders?.get("Referer") ?: currentUrl.ifEmpty { u }
-                if (Adblock.check(u, referer, Adblock.typeOf(u))) {
+                if (Adblock.check(u, referer, Adblock.typeOf(u)) || KNOWN_AD_HOST_OR_PATH.containsMatchIn(u)) {
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 if (r.method.equals("GET", ignoreCase = true)) {
@@ -254,9 +258,11 @@ class MainActivity : Activity() {
                 return null
             }
 
-            override fun shouldOverrideUrlLoading(v: WebView, url: String): Boolean = openVideo(url)
+            override fun shouldOverrideUrlLoading(v: WebView, url: String): Boolean =
+                handleNavigation(url)
+
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean =
-                openVideo(r.url.toString())
+                handleNavigation(r.url.toString())
 
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
                 currentUrl = url
@@ -270,11 +276,31 @@ class MainActivity : Activity() {
             override fun onPageFinished(v: WebView, url: String) {
                 currentTitle = v.title ?: ""
                 updateBarAndStar()
+                applyCosmetics(url)
                 probeGeneric(url)
                 installVideoWatcher()
             }
         }
         wv.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                if (!isUserGesture || PlayerSession.active) return false
+                val hit = view.hitTestResult
+                val href = hit.extra
+                if (hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE &&
+                    !href.isNullOrBlank() &&
+                    href.startsWith("http", true) &&
+                    !isAdNavigation(href)
+                ) {
+                    view.loadUrl(href)
+                }
+                return false
+            }
+
             override fun onShowCustomView(view: View, cb: CustomViewCallback) {
                 if (video != null) { cb.onCustomViewHidden(); return }
 
@@ -337,6 +363,19 @@ class MainActivity : Activity() {
         ytAudioUrl = null
         ytStreamAt = 0L
         probedUrls.clear()
+    }
+
+    private fun handleNavigation(url: String): Boolean {
+        if (isAdNavigation(url)) return true
+        return openVideo(url)
+    }
+
+    private fun isAdNavigation(url: String): Boolean {
+        if (!url.startsWith("http", true)) return false
+        if (PlayerSession.active && originOf(url) != originOf(currentUrl)) return true
+        return KNOWN_AD_HOST_OR_PATH.containsMatchIn(url) ||
+            Adblock.check(url, currentUrl, "document") ||
+            Adblock.check(url, currentUrl, "subdocument")
     }
 
     private fun inspectNetworkRequest(url: String, headers: Map<String, String>, referer: String) {
@@ -512,7 +551,8 @@ class MainActivity : Activity() {
 
     private fun isAdOrPreviewUrl(url: String): Boolean {
         val u = url.lowercase()
-        return u.contains("/ads/") || u.contains("doubleclick") || u.contains("preview") ||
+        return KNOWN_AD_HOST_OR_PATH.containsMatchIn(u) ||
+            u.contains("/ads/") || u.contains("preview") ||
             u.contains("thumbnail") || u.contains("beacon")
     }
 
@@ -895,6 +935,10 @@ class MainActivity : Activity() {
         if (PlayerSession.hasFailed(ytVideoUrl) || PlayerSession.hasFailed(ytAudioUrl)) {
             ytVideoUrl = null
             ytAudioUrl = null
+        }
+        if (currentUrl.startsWith("http", true)) {
+            applyCosmetics(currentUrl)
+            probeGeneric(currentUrl)
         }
     }
 

@@ -8,8 +8,11 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -38,14 +41,20 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.leanback.LeanbackPlayerAdapter
+import kotlin.math.hypot
 
 /**
  * Player nativo oficial Android TV usando Media3 + Leanback:
  * - Tela cheia imersiva + sensorLandscape no celular
+ * - Auto-ocultação garantida dos controles + toque para mostrar/esconder
  * - Recálculo automático de proporção + modo Ajustar/Preencher
  */
 @OptIn(UnstableApi::class)
 class PlayerActivity : FragmentActivity() {
+
+    private var touchDownX = 0f
+    private var touchDownY = 0f
+    private var touchMoved = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(androidx.leanback.R.style.Theme_Leanback)
@@ -114,9 +123,55 @@ class PlayerActivity : FragmentActivity() {
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val frag = supportFragmentManager.findFragmentById(android.R.id.content) as? TvVideoFragment
+        if (frag != null) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchDownX = ev.x
+                    touchDownY = ev.y
+                    touchMoved = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (hypot(ev.x - touchDownX, ev.y - touchDownY) > 24f) {
+                        touchMoved = true
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!touchMoved) {
+                        val h = window.decorView.height
+                        if (!frag.isControlsOverlayVisible) {
+                            frag.showControlsWithAutoHide()
+                            return true
+                        } else if (h > 0 && ev.y < h * 0.62f) {
+                            frag.hideControlsNow()
+                            return true
+                        }
+                    }
+                    frag.rescheduleAutoHide()
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val frag = supportFragmentManager.findFragmentById(android.R.id.content) as? TvVideoFragment
-        if (frag != null && frag.handleMediaKey(event)) return true
+        if (frag != null) {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK &&
+                event.action == KeyEvent.ACTION_DOWN &&
+                frag.isControlsOverlayVisible
+            ) {
+                frag.hideControlsNow()
+                return true
+            }
+            if (frag.handleMediaKey(event)) return true
+            val handled = super.dispatchKeyEvent(event)
+            if (event.action == KeyEvent.ACTION_DOWN && frag.isControlsOverlayVisible) {
+                frag.rescheduleAutoHide()
+            }
+            return handled
+        }
         return super.dispatchKeyEvent(event)
     }
 
@@ -140,6 +195,13 @@ class PlayerActivity : FragmentActivity() {
         private var vidRatio = 1f
         private var cropToFill = false
 
+        private val uiHandler = Handler(Looper.getMainLooper())
+        private val autoHideRunnable = Runnable {
+            if (isAdded && player?.isPlaying == true) {
+                hideControlsOverlay(true)
+            }
+        }
+
         private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
             val p = player ?: return@OnAudioFocusChangeListener
             when (change) {
@@ -151,6 +213,7 @@ class PlayerActivity : FragmentActivity() {
 
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
+            isControlsOverlayAutoHideEnabled = true
             view.setBackgroundColor(Color.BLACK)
             view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 updateVideoSurfaceSize()
@@ -237,7 +300,13 @@ class PlayerActivity : FragmentActivity() {
 
             exo.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    if (isPlaying) started = true
+                    if (isPlaying) {
+                        val firstStart = !started
+                        started = true
+                        scheduleAutoHide(if (firstStart) 2500L else 3500L)
+                    } else {
+                        cancelAutoHide()
+                    }
                 }
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -271,6 +340,7 @@ class PlayerActivity : FragmentActivity() {
                     if (cropToFill) "Tela: Preencher" else "Tela: Ajustar",
                     Toast.LENGTH_SHORT
                 ).show()
+                scheduleAutoHide(2500L)
                 cropToFill
             }.apply {
                 host = VideoSupportFragmentGlueHost(this@TvVideoFragment)
@@ -283,6 +353,31 @@ class PlayerActivity : FragmentActivity() {
             exo.setMediaSource(mediaSource)
             exo.prepare()
             exo.playWhenReady = true
+        }
+
+        fun showControlsWithAutoHide() {
+            showControlsOverlay(true)
+            scheduleAutoHide(3500L)
+        }
+
+        fun hideControlsNow() {
+            cancelAutoHide()
+            hideControlsOverlay(true)
+        }
+
+        fun rescheduleAutoHide() {
+            if (player?.isPlaying == true) {
+                scheduleAutoHide(3500L)
+            }
+        }
+
+        private fun scheduleAutoHide(delayMs: Long) {
+            uiHandler.removeCallbacks(autoHideRunnable)
+            uiHandler.postDelayed(autoHideRunnable, delayMs)
+        }
+
+        private fun cancelAutoHide() {
+            uiHandler.removeCallbacks(autoHideRunnable)
         }
 
         override fun onVideoSizeChanged(width: Int, height: Int) {
@@ -363,21 +458,27 @@ class PlayerActivity : FragmentActivity() {
             val g = glue ?: return false
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    if (p.isPlaying) g.pause() else g.play()
-                    showControlsOverlay(true)
+                    if (p.isPlaying) {
+                        g.pause()
+                        cancelAutoHide()
+                        showControlsOverlay(true)
+                    } else {
+                        g.play()
+                        showControlsWithAutoHide()
+                    }
                     return true
                 }
-                KeyEvent.KEYCODE_MEDIA_PLAY -> { g.play(); showControlsOverlay(true); return true }
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> { g.pause(); showControlsOverlay(true); return true }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> { g.play(); showControlsWithAutoHide(); return true }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> { g.pause(); cancelAutoHide(); showControlsOverlay(true); return true }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
                     p.seekTo((p.currentPosition - 15_000L).coerceAtLeast(0))
-                    showControlsOverlay(true)
+                    showControlsWithAutoHide()
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                     val target = p.currentPosition + 15_000L
                     p.seekTo(if (p.duration > 0) target.coerceAtMost(p.duration) else target)
-                    showControlsOverlay(true)
+                    showControlsWithAutoHide()
                     return true
                 }
             }
@@ -416,11 +517,14 @@ class PlayerActivity : FragmentActivity() {
 
         override fun onPause() {
             super.onPause()
+            cancelAutoHide()
             glue?.pause()
         }
 
         override fun onDestroyView() {
             super.onDestroyView()
+            cancelAutoHide()
+            uiHandler.removeCallbacksAndMessages(null)
             abandonAudioFocus()
             glue = null
             adapter = null
