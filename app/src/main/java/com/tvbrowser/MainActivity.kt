@@ -135,7 +135,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun openToolbar() {
-            runOnUiThread { showToolbar() }
+            runOnUiThread { showToolbar(openKeyboard = true) }
         }
 
         @JavascriptInterface
@@ -143,6 +143,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (video == null) {
                     pseudoVideo = true
+                    cursor.stopAll()
                     bar.visibility = View.GONE
                     toolbar.visibility = View.GONE
                     cursor.visibility = View.GONE
@@ -198,7 +199,6 @@ class MainActivity : Activity() {
             override fun onPageFinished(v: WebView, url: String) {
                 currentTitle = v.title ?: ""
                 updateBarAndStar()
-                cursor.refresh()
                 probeGeneric(url)
                 installVideoWatcher()
             }
@@ -207,6 +207,7 @@ class MainActivity : Activity() {
             override fun onShowCustomView(view: View, cb: CustomViewCallback) {
                 if (video != null) { cb.onCustomViewHidden(); return }
                 pseudoVideo = false
+                cursor.stopAll()
                 video = view; exitVideo = cb
                 wv.visibility = View.GONE; cursor.visibility = View.GONE
                 bar.visibility = View.GONE; toolbar.visibility = View.GONE
@@ -218,12 +219,11 @@ class MainActivity : Activity() {
                 video = null; exitVideo = null
                 wv.visibility = View.VISIBLE; cursor.visibility = View.VISIBLE
                 bar.visibility = View.VISIBLE
-                cursor.refresh()
             }
         }
 
         cursor.web = wv
-        cursor.onTopEdge = { showToolbar() }
+        cursor.onTopEdge = { showToolbar(openKeyboard = false) }
 
         bar = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -232,7 +232,8 @@ class MainActivity : Activity() {
             textSize = 13f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setOnClickListener { showToolbar() }
+            isFocusable = false
+            setOnClickListener { showToolbar(openKeyboard = true) }
         }
 
         toolbar = buildToolbar()
@@ -279,28 +280,41 @@ class MainActivity : Activity() {
             setOnClickListener { onClick() }
         }
 
-        val btnHome = navBtn("⌂") {
-            hideToolbar()
-            wv.loadUrl(HOME_URL)
-        }
         val btnBack = navBtn("←") {
             hideToolbar()
             if (wv.canGoBack()) wv.goBack()
         }
+        val btnFwd = navBtn("→") {
+            hideToolbar()
+            if (wv.canGoForward()) wv.goForward()
+        }
+        val btnReload = navBtn("↻") {
+            hideToolbar()
+            wv.reload()
+        }
+        val btnHome = navBtn("⌂") {
+            hideToolbar()
+            wv.loadUrl(HOME_URL)
+        }
 
         input = EditText(this).apply {
             setSingleLine(true)
-            hint = "Digite o endereço ou pesquise..."
+            hint = "OK para digitar URL ou buscar..."
             setHintTextColor(0xFF8892A6.toInt())
             setTextColor(Color.WHITE)
-            textSize = 16f
+            textSize = 15f
             setSelectAllOnFocus(true)
+            showSoftInputOnFocus = false
             imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             background = pillBg(0xFF0B1120.toInt(), 0x663DDC84)
             setPadding(dp(14), dp(9), dp(14), dp(9))
             setOnFocusChangeListener { v, has ->
                 v.background = pillBg(0xFF0B1120.toInt(), if (has) 0xFF3DDC84.toInt() else 0x44FFFFFF)
+            }
+            setOnClickListener {
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
             }
             setOnEditorActionListener { _, action, ev ->
                 if (action == EditorInfo.IME_ACTION_GO || action == EditorInfo.IME_ACTION_DONE ||
@@ -331,8 +345,10 @@ class MainActivity : Activity() {
         val btnClose = navBtn("✕") { hideToolbar() }
 
         val gap = dp(6)
-        box.addView(btnHome, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
         box.addView(btnBack, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
+        box.addView(btnFwd, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
+        box.addView(btnReload, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
+        box.addView(btnHome, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
         box.addView(input, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
         box.addView(btnGo, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
         box.addView(favBtn, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
@@ -350,7 +366,7 @@ class MainActivity : Activity() {
         val u = currentUrl
         val isHome = u.isEmpty() || u.startsWith("file:")
         val isFav = !isHome && Favorites.has(this, u)
-        bar.text = if (isHome) "TV Browser  •  ↑ ou clique para URL" else "${if (isFav) "★ " else ""}${short(u)}"
+        bar.text = if (isHome) "TV Browser  •  ↑ no topo ou MENU" else "${if (isFav) "★ " else ""}${short(u)}"
         if (::favBtn.isInitialized) {
             favBtn.text = if (isFav) "★" else "☆"
             favBtn.setTextColor(if (isFav) 0xFFFFD54F.toInt() else Color.WHITE)
@@ -432,7 +448,8 @@ class MainActivity : Activity() {
         wv.loadUrl(url)
     }
 
-    private fun showToolbar() {
+    private fun showToolbar(openKeyboard: Boolean) {
+        cursor.stopAll()
         updateBarAndStar()
         toolbar.visibility = View.VISIBLE
         bar.visibility = View.GONE
@@ -440,8 +457,10 @@ class MainActivity : Activity() {
         input.setText(if (u == null || u.startsWith("file:")) "" else u)
         input.requestFocus()
         input.selectAll()
-        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        input.post { imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT) }
+        if (openKeyboard) {
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+            input.post { imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT) }
+        }
     }
 
     private fun hideToolbar() {
@@ -450,7 +469,6 @@ class MainActivity : Activity() {
         toolbar.visibility = View.GONE
         if (video == null && !pseudoVideo) bar.visibility = View.VISIBLE
         input.clearFocus()
-        cursor.refresh()
     }
 
     private fun exitPseudoVideo() {
@@ -458,56 +476,104 @@ class MainActivity : Activity() {
         wv.evaluateJavascript("window.__tvbExitFs&&window.__tvbExitFs()", null)
         bar.visibility = View.VISIBLE
         cursor.visibility = View.VISIBLE
-        cursor.refresh()
     }
 
     private fun short(u: String) = u.substringAfter("://").substringBefore('/').ifEmpty { u }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    // ---------- teclas do controle ----------
+    // ---------- teclas do controle (intercepta antes da WebView!) ----------
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && toolbar.visibility == View.VISIBLE) {
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_DPAD_DOWN,
-                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SEARCH -> {
-                    hideToolbar()
-                    return true
+        val code = event.keyCode
+        val down = event.action == KeyEvent.ACTION_DOWN
+        val up = event.action == KeyEvent.ACTION_UP
+
+        // 1. Barra superior aberta: foco nativo navega entre os botões da barra
+        if (toolbar.visibility == View.VISIBLE) {
+            if (down) {
+                when (code) {
+                    KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SEARCH -> {
+                        hideToolbar()
+                        return true
+                    }
                 }
+            }
+            return super.dispatchKeyEvent(event)
+        }
+
+        // 2. Vídeo em tela cheia
+        if (video != null || pseudoVideo) {
+            if (down && videoKey(code)) return true
+            if (up && isDpadOrBack(code)) return true
+            return super.dispatchKeyEvent(event)
+        }
+
+        // 3. Navegação normal: intercepta setas e OK antes da WebView roubar o foco
+        when (code) {
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                if (down && event.repeatCount == 0) cursor.startMove(CursorView.UP)
+                else if (up) cursor.stopMove(CursorView.UP)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (down && event.repeatCount == 0) cursor.startMove(CursorView.DOWN)
+                else if (up) cursor.stopMove(CursorView.DOWN)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                if (down && event.repeatCount == 0) cursor.startMove(CursorView.LEFT)
+                else if (up) cursor.stopMove(CursorView.LEFT)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (down && event.repeatCount == 0) cursor.startMove(CursorView.RIGHT)
+                else if (up) cursor.stopMove(CursorView.RIGHT)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                if (down && event.repeatCount == 0) cursor.click()
+                return true
+            }
+            KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
+                if (down) wv.scrollBy(0, -dp(360))
+                return true
+            }
+            KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                if (down) wv.scrollBy(0, dp(360))
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                if (down) wv.evaluateJavascript("(function(){var v=document.querySelector('video');if(v){v.paused?v.play():v.pause()}})()", null)
+                return true
+            }
+            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SEARCH, KeyEvent.KEYCODE_BOOKMARK -> {
+                if (down) showToolbar(openKeyboard = true)
+                return true
+            }
+            KeyEvent.KEYCODE_BACK -> {
+                if (down) {
+                    if (wv.canGoBack()) { wv.goBack(); return true }
+                    val now = System.currentTimeMillis()
+                    if (now - lastBack < 2000) finish()
+                    else { lastBack = now; Toast.makeText(this, "Pressione BACK de novo para sair", Toast.LENGTH_SHORT).show() }
+                }
+                return true
             }
         }
         return super.dispatchKeyEvent(event)
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (video != null || pseudoVideo) return videoKey(keyCode)
-        when (keyCode) {
-            KeyEvent.KEYCODE_BACK -> {
-                if (toolbar.visibility == View.VISIBLE) { hideToolbar(); return true }
-                if (wv.canGoBack()) { wv.goBack(); return true }
-                val now = System.currentTimeMillis()
-                if (now - lastBack < 2000) finish()
-                else { lastBack = now; Toast.makeText(this, "Pressione BACK de novo para sair", Toast.LENGTH_SHORT).show() }
-                return true
-            }
-            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SEARCH, KeyEvent.KEYCODE_BOOKMARK -> {
-                if (toolbar.visibility == View.VISIBLE) hideToolbar() else showToolbar()
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { cursor.click(); return true }
-            KeyEvent.KEYCODE_DPAD_UP -> return cursor.move(CursorView.UP)
-            KeyEvent.KEYCODE_DPAD_DOWN -> return cursor.move(CursorView.DOWN)
-            KeyEvent.KEYCODE_DPAD_LEFT -> return cursor.move(CursorView.LEFT)
-            KeyEvent.KEYCODE_DPAD_RIGHT -> return cursor.move(CursorView.RIGHT)
-        }
-        return super.onKeyDown(keyCode, event)
-    }
+    private fun isDpadOrBack(code: Int) = code == KeyEvent.KEYCODE_DPAD_UP ||
+        code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_DPAD_LEFT ||
+        code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_DPAD_CENTER ||
+        code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_BACK
 
     /** Vídeo em tela cheia (HTML5 do WebView): OK pausa, setas buscam/velocidade. */
     private fun videoKey(k: Int): Boolean {
         val js = when (k) {
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE ->
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ->
                 "(function(){var v=document.querySelector('video');if(v){v.paused?v.play():v.pause()}})()"
             KeyEvent.KEYCODE_DPAD_LEFT ->
                 "(function(){var v=document.querySelector('video');if(v)v.currentTime-=10})()"
@@ -527,8 +593,14 @@ class MainActivity : Activity() {
         return true
     }
 
+    override fun onPause() {
+        super.onPause()
+        cursor.stopAll()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        cursor.stopAll()
         wv.destroy()
     }
 }

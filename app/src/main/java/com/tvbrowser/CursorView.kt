@@ -2,106 +2,242 @@ package com.tvbrowser
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.webkit.WebView
-import org.json.JSONArray
-import kotlin.math.abs
 
 /**
- * Cursor de TV: as setas movem um ponteiro que salta para o elemento clicável
- * mais próximo naquela direção; quando não há nada adiante, rola a página.
- * No topo da página, apertar UP abre a barra de endereço.
+ * Cursor de mouse virtual a 60fps para controle remoto de TV:
+ * - Toque curto na seta: passo preciso.
+ * - Segurar a seta: movimento contínuo com aceleração suave.
+ * - Nas bordas da tela: rola a página automaticamente.
+ * - No topo (scrollY == 0 e y == 0), apertar UP novamente abre a barra de URL.
  */
 class CursorView(ctx: Context) : View(ctx) {
     companion object {
-        const val UP = 0; const val DOWN = 1; const val LEFT = 2; const val RIGHT = 3
-        private const val STEP = 260f
+        const val UP = 0
+        const val DOWN = 1
+        const val LEFT = 2
+        const val RIGHT = 3
     }
 
     var web: WebView? = null
     var onTopEdge: (() -> Unit)? = null
-    private var cx = 0f; private var cy = 0f
-    private var pts = FloatArray(0)   // pares x,y em px de view
-    private var lastEnum = 0L
-    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 5f; color = -0x1  // branco
+
+    private val density = resources.displayMetrics.density
+    private var cx = 0f
+    private var cy = 0f
+    private var cursorVisible = true
+
+    private var upHeld = false
+    private var downHeld = false
+    private var leftHeld = false
+    private var rightHeld = false
+    private var holdStartMs = 0L
+    private var lastFrameMs = 0L
+    private var running = false
+
+    private val arrow = Path()
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
     }
-    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF3DDC84.toInt() }
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.4f * density
+        strokeJoin = Paint.Join.ROUND
+        color = Color.BLACK
+    }
+
+    init {
+        buildArrowPath()
+    }
+
+    private fun dp(v: Float) = v * density
+
+    private fun buildArrowPath() {
+        val s = density
+        arrow.reset()
+        arrow.moveTo(0f, 0f)
+        arrow.lineTo(0f, 22f * s)
+        arrow.lineTo(5.5f * s, 17f * s)
+        arrow.lineTo(10f * s, 25f * s)
+        arrow.lineTo(13f * s, 23.5f * s)
+        arrow.lineTo(8.5f * s, 15.5f * s)
+        arrow.lineTo(15.5f * s, 15.5f * s)
+        arrow.close()
+    }
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        if (cx == 0f && cy == 0f && w > 0) { cx = w / 2f; cy = h / 2f }
+        if (cx == 0f && cy == 0f && w > 0 && h > 0) {
+            cx = w / 2f
+            cy = h / 2f
+        } else if (w > 0 && h > 0) {
+            cx = cx.coerceIn(0f, w.toFloat())
+            cy = cy.coerceIn(0f, h.toFloat())
+        }
     }
 
     override fun onDraw(c: Canvas) {
-        c.drawCircle(cx, cy, 16f, ring)
-        c.drawCircle(cx, cy, 4f, dot)
+        if (!cursorVisible || width == 0 || height == 0) return
+        c.save()
+        c.translate(cx, cy)
+        c.drawPath(arrow, fill)
+        c.drawPath(arrow, stroke)
+        c.restore()
     }
 
-    fun move(dir: Int): Boolean {
-        if (pts.size < 2) {
-            val now = SystemClock.uptimeMillis()
-            if (lastEnum == 0L || now - lastEnum < 700) { refresh(); return true }
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && cursorVisible) {
+            cursorVisible = false
+            stopAll()
+            invalidate()
         }
-        var best = Float.MAX_VALUE; var bx = -1f; var by = -1f
-        var i = 0
-        while (i < pts.size) {
-            val x = pts[i]; val y = pts[i + 1]; i += 2
-            val dx = x - cx; val dy = y - cy
-            val fwd = when (dir) { RIGHT -> dx; LEFT -> -dx; DOWN -> dy; else -> -dy }
-            val side = if (dir == LEFT || dir == RIGHT) dy else dx
-            if (fwd < 12f || abs(side) > fwd * 1.4f) continue   // fora do cone
-            val score = fwd + 2f * abs(side)
-            if (score < best) { best = score; bx = x; by = y }
+        return false
+    }
+
+    fun startMove(dir: Int) {
+        if (!cursorVisible) {
+            cursorVisible = true
+            invalidate()
         }
-        if (bx >= 0) { cx = bx; cy = by; invalidate(); return true }
-        if (dir == UP && (web?.scrollY ?: 0) <= 0) {
+
+        // Já encostado no topo com scroll zerado: novo toque em UP abre a barra
+        if (dir == UP && cy <= dp(4f) && (web?.scrollY ?: 0) <= 0) {
+            stopAll()
             onTopEdge?.invoke()
-            return true
+            return
         }
-        // nada adiante: rola a página e re-enumera
+
+        val wasHeld = anyHeld()
         when (dir) {
-            DOWN -> web?.scrollBy(0, STEP.toInt())
-            UP -> web?.scrollBy(0, -STEP.toInt())
-            RIGHT -> web?.scrollBy(STEP.toInt(), 0)
-            LEFT -> web?.scrollBy(-STEP.toInt(), 0)
+            UP -> upHeld = true
+            DOWN -> downHeld = true
+            LEFT -> leftHeld = true
+            RIGHT -> rightHeld = true
         }
-        postDelayed({ refresh() }, 350)
-        return true
+
+        if (!wasHeld) {
+            val now = SystemClock.uptimeMillis()
+            holdStartMs = now
+            lastFrameMs = now
+            step(dir, dp(7f)) // resposta instantânea para cliques curtos
+        }
+
+        if (!running) {
+            running = true
+            postOnAnimation(tick)
+        }
+    }
+
+    fun stopMove(dir: Int) {
+        when (dir) {
+            UP -> upHeld = false
+            DOWN -> downHeld = false
+            LEFT -> leftHeld = false
+            RIGHT -> rightHeld = false
+        }
+        if (!anyHeld()) running = false
+    }
+
+    fun stopAll() {
+        upHeld = false
+        downHeld = false
+        leftHeld = false
+        rightHeld = false
+        running = false
+    }
+
+    private fun anyHeld() = upHeld || downHeld || leftHeld || rightHeld
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!running || !anyHeld()) {
+                running = false
+                return
+            }
+            val now = SystemClock.uptimeMillis()
+            val dt = ((now - lastFrameMs).coerceIn(1L, 50L)) / 1000f
+            lastFrameMs = now
+
+            val heldSec = ((now - holdStartMs) / 1000f).coerceAtLeast(0f)
+            // Começa suave (~240 dp/s) e acelera progressivamente até ~1150 dp/s
+            val t = ((heldSec - 0.12f) / 0.75f).coerceIn(0f, 1f)
+            val speedDp = 240f + t * t * 910f
+            val dist = dp(speedDp) * dt
+
+            var dx = 0f
+            var dy = 0f
+            if (leftHeld) dx -= dist
+            if (rightHeld) dx += dist
+            if (upHeld) dy -= dist
+            if (downHeld) dy += dist
+
+            moveBy(dx, dy)
+            postOnAnimation(this)
+        }
+    }
+
+    private fun step(dir: Int, px: Float) {
+        when (dir) {
+            UP -> moveBy(0f, -px)
+            DOWN -> moveBy(0f, px)
+            LEFT -> moveBy(-px, 0f)
+            RIGHT -> moveBy(px, 0f)
+        }
+    }
+
+    private fun moveBy(dx: Float, dy: Float) {
+        if (width <= 0 || height <= 0) return
+        val edge = dp(36f)
+        val w = web
+
+        val nx = (cx + dx).coerceIn(0f, (width - 1).toFloat())
+        val ny = (cy + dy).coerceIn(0f, (height - 1).toFloat())
+
+        // Auto-scroll suave quando o cursor empurra as bordas
+        if (w != null) {
+            var sx = 0
+            var sy = 0
+            if (dy > 0 && ny >= height - edge) sy = dy.toInt().coerceAtLeast(dp(4f).toInt())
+            else if (dy < 0 && ny <= edge && w.scrollY > 0) sy = dy.toInt().coerceAtMost(-dp(4f).toInt())
+            if (dx > 0 && nx >= width - edge) sx = dx.toInt().coerceAtLeast(dp(4f).toInt())
+            else if (dx < 0 && nx <= edge && w.scrollX > 0) sx = dx.toInt().coerceAtMost(-dp(4f).toInt())
+            if (sx != 0 || sy != 0) w.scrollBy(sx, sy)
+        }
+
+        if (nx != cx || ny != cy) {
+            cx = nx
+            cy = ny
+            dispatchHover()
+            invalidate()
+        }
+    }
+
+    private fun dispatchHover() {
+        val w = web ?: return
+        val now = SystemClock.uptimeMillis()
+        val hover = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, cx, cy, 0)
+        runCatching { w.dispatchGenericMotionEvent(hover) }
+        hover.recycle()
     }
 
     fun click() {
+        if (!cursorVisible) {
+            cursorVisible = true
+            invalidate()
+        }
         val w = web ?: return
         val now = SystemClock.uptimeMillis()
         val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0)
         val up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, cx, cy, 0)
-        w.dispatchTouchEvent(down); w.dispatchTouchEvent(up)
-        down.recycle(); up.recycle()
-    }
-
-    /** Enumera centros dos elementos clicáveis visíveis. */
-    fun refresh() {
-        val w = web ?: return
-        lastEnum = SystemClock.uptimeMillis()
-        val d = resources.displayMetrics.density
-        w.evaluateJavascript(
-            "(function(){var o=[],e=document.querySelectorAll('a,button,input,select,textarea,video,[onclick],[role=button],[role=link]');" +
-            "for(var i=0;i<e.length&&i<400;i++){var r=e[i].getBoundingClientRect();" +
-            "if(r.width>2&&r.height>2&&r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth)" +
-            "o.push([r.left+r.width/2,r.top+r.height/2])}return o})()"
-        ) { r ->
-            try {
-                val arr = JSONArray(r)
-                val out = FloatArray(arr.length() * 2)
-                for (i in 0 until arr.length()) {
-                    val p = arr.getJSONArray(i)
-                    out[i * 2] = (p.getDouble(0) * d).toFloat()
-                    out[i * 2 + 1] = (p.getDouble(1) * d).toFloat()
-                }
-                pts = out
-            } catch (t: Throwable) { }
-        }
+        w.dispatchTouchEvent(down)
+        w.dispatchTouchEvent(up)
+        down.recycle()
+        up.recycle()
     }
 }
