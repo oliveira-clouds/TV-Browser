@@ -42,7 +42,7 @@
     display:flex;
     flex-wrap:wrap;
     gap:10px;
-    max-width:780px;
+    max-width:840px;
     margin:0 auto 28px;
   }
   .search-form{
@@ -80,20 +80,33 @@
     cursor:pointer;
   }
   .go-btn:hover,.go-btn:focus{background:#334A7D;outline:0}
-  #urlBtn{
+  .actions{
+    display:flex;
+    gap:10px;
     flex:0 0 auto;
+  }
+  #urlBtn,#menuBtn{
     border:0;
     border-radius:14px;
-    background:linear-gradient(135deg,#3DDC84 0%,#22C55E 100%);
-    color:#07130D;
     font-size:15px;
     font-weight:700;
-    padding:13px 20px;
+    padding:13px 18px;
     cursor:pointer;
-    box-shadow:0 6px 18px rgba(61,220,132,.22);
     transition:transform .12s ease,filter .12s ease;
   }
-  #urlBtn:hover,#urlBtn:focus{filter:brightness(1.06);transform:translateY(-1px);outline:0}
+  #urlBtn{
+    background:linear-gradient(135deg,#3DDC84 0%,#22C55E 100%);
+    color:#07130D;
+    box-shadow:0 6px 18px rgba(61,220,132,.22);
+  }
+  #menuBtn{
+    background:#1E2A45;
+    color:#F8FAFC;
+    border:1px solid rgba(255,255,255,.14);
+  }
+  #urlBtn:hover,#urlBtn:focus,#menuBtn:hover,#menuBtn:focus{
+    filter:brightness(1.08);transform:translateY(-1px);outline:0;border-color:#3DDC84;
+  }
 
   .sec-title{
     font-size:13px;
@@ -194,11 +207,12 @@
     font-size:13px;
     line-height:1.5;
     margin:28px auto 0;
-    max-width:640px;
+    max-width:660px;
   }
 
-  @media (max-width:480px){
-    #urlBtn{width:100%}
+  @media (max-width:520px){
+    .actions{width:100%}
+    #urlBtn,#menuBtn{flex:1}
   }
   @media (min-width:600px){
     body{padding:36px 28px 48px}
@@ -234,13 +248,16 @@
       <input id="q" name="q" placeholder="Buscar no Google..." autocomplete="off">
       <button class="go-btn" type="submit">Buscar</button>
     </form>
-    <button id="urlBtn" type="button" onclick="if(window.TVB)TVB.openToolbar()">Digitar URL</button>
+    <div class="actions">
+      <button id="urlBtn" type="button" onclick="if(window.TVB)TVB.openToolbar()">Digitar URL</button>
+      <button id="menuBtn" type="button" onclick="if(window.TVB)TVB.openMenu()">Menu</button>
+    </div>
   </div>
 
   <div class="sec-title">Favoritos</div>
   <div id="grid" class="grid"></div>
 
-  <p class="hint">Na TV: seta ↑ até o topo ou botão MENU para barra de endereço e favoritos (★). No celular: toque no topo ou em "Digitar URL".</p>
+  <p class="hint">Na TV: seta ↑ até o topo ou botão MENU para barra de endereço, favoritos (★), histórico e ajustes.</p>
 </div>
 
 <script>

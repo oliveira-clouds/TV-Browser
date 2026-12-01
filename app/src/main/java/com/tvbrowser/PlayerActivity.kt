@@ -2,6 +2,7 @@ package com.tvbrowser
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -17,6 +18,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.fragment.app.FragmentActivity
@@ -46,15 +48,28 @@ import kotlin.math.hypot
 /**
  * Player nativo oficial Android TV usando Media3 + Leanback:
  * - Tela cheia imersiva + sensorLandscape no celular
- * - Auto-ocultação garantida dos controles + toque para mostrar/esconder
- * - Recálculo automático de proporção + modo Ajustar/Preencher
+ * - Auto-ocultação dos controles + toque para mostrar/esconder
+ * - Botão flutuante "Pular Abertura (+01:20)" nos primeiros 3 minutos
  */
 @OptIn(UnstableApi::class)
 class PlayerActivity : FragmentActivity() {
 
+    private var containerId = 0
+    private lateinit var fragContainer: FrameLayout
+    private lateinit var skipIntroBtn: Button
+
     private var touchDownX = 0f
     private var touchDownY = 0f
     private var touchMoved = false
+
+    private var introExpired = false
+    private val skipHandler = Handler(Looper.getMainLooper())
+    private val skipAutoHideRunnable = Runnable {
+        if (!isFinishing && ::skipIntroBtn.isInitialized) {
+            skipIntroBtn.clearFocus()
+            skipIntroBtn.visibility = View.GONE
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(androidx.leanback.R.style.Theme_Leanback)
@@ -74,6 +89,21 @@ class PlayerActivity : FragmentActivity() {
             return
         }
 
+        containerId = savedInstanceState?.getInt("cid") ?: View.generateViewId()
+        introExpired = savedInstanceState?.getBoolean("intro_expired") ?: false
+
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        fragContainer = FrameLayout(this).apply { id = containerId }
+        skipIntroBtn = buildSkipIntroButton()
+
+        root.addView(fragContainer, FrameLayout.LayoutParams(-1, -1))
+        root.addView(skipIntroBtn, FrameLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.BOTTOM or Gravity.END
+            rightMargin = dp(28)
+            bottomMargin = dp(128)
+        })
+        setContentView(root)
+
         if (savedInstanceState == null) {
             val args = Bundle().apply {
                 putString("url", uri.toString())
@@ -87,11 +117,89 @@ class PlayerActivity : FragmentActivity() {
             }
             val frag = TvVideoFragment().apply { arguments = args }
             supportFragmentManager.beginTransaction()
-                .replace(android.R.id.content, frag)
+                .replace(containerId, frag)
                 .commit()
         }
 
         window.decorView.post { enterImmersive() }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("cid", containerId)
+        outState.putBoolean("intro_expired", introExpired)
+    }
+
+    private fun buildSkipIntroButton(): Button = Button(this).apply {
+        text = "Pular Abertura  +01:20"
+        textSize = 14f
+        isAllCaps = false
+        setTextColor(Color.WHITE)
+        isFocusable = true
+        isFocusableInTouchMode = false
+        nextFocusDownId = containerId
+        visibility = View.GONE
+        setPadding(dp(18), dp(10), dp(18), dp(10))
+        background = skipBtnBg(focused = false)
+        setOnFocusChangeListener { v, hasFocus ->
+            v.background = skipBtnBg(hasFocus)
+            if (hasFocus) scheduleSkipHide()
+        }
+        setOnClickListener {
+            val frag = currentFragment()
+            if (frag != null) {
+                frag.skipIntro(INTRO_SKIP_MS)
+                Toast.makeText(this@PlayerActivity, "Abertura pulada (+01:20)", Toast.LENGTH_SHORT).show()
+            }
+            expireSkipIntro()
+        }
+    }
+
+    private fun skipBtnBg(focused: Boolean) = GradientDrawable().apply {
+        setColor(if (focused) 0xF01E293B.toInt() else 0xD90F172A.toInt())
+        cornerRadius = dp(24).toFloat()
+        setStroke(dp(if (focused) 2 else 1), if (focused) 0xFF3DDC84.toInt() else 0x88FFFFFF.toInt())
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun currentFragment(): TvVideoFragment? =
+        supportFragmentManager.findFragmentById(containerId) as? TvVideoFragment
+
+    internal fun onPlaybackProgress(positionMs: Long, durationMs: Long, isLive: Boolean, firstStart: Boolean) {
+        if (introExpired) return
+        if (isLive || (durationMs > 0L && durationMs <= 90_000L)) {
+            skipIntroBtn.visibility = View.GONE
+            return
+        }
+        if (positionMs >= INTRO_WINDOW_MS) {
+            expireSkipIntro()
+            return
+        }
+        if (firstStart) {
+            showSkipIntroTemporarily()
+        }
+    }
+
+    private fun showSkipIntroTemporarily() {
+        val frag = currentFragment() ?: return
+        if (introExpired || !frag.isIntroWindowEligible()) return
+        skipIntroBtn.visibility = View.VISIBLE
+        scheduleSkipHide()
+    }
+
+    private fun scheduleSkipHide() {
+        skipHandler.removeCallbacks(skipAutoHideRunnable)
+        skipHandler.postDelayed(skipAutoHideRunnable, INTRO_INACTIVITY_HIDE_MS)
+    }
+
+    private fun expireSkipIntro() {
+        introExpired = true
+        skipHandler.removeCallbacks(skipAutoHideRunnable)
+        if (::skipIntroBtn.isInitialized) {
+            skipIntroBtn.clearFocus()
+            skipIntroBtn.visibility = View.GONE
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -124,7 +232,18 @@ class PlayerActivity : FragmentActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        val frag = supportFragmentManager.findFragmentById(android.R.id.content) as? TvVideoFragment
+        if (::skipIntroBtn.isInitialized && skipIntroBtn.visibility == View.VISIBLE) {
+            val loc = IntArray(2)
+            skipIntroBtn.getLocationOnScreen(loc)
+            val inSkipBtn = ev.rawX >= loc[0] && ev.rawX <= loc[0] + skipIntroBtn.width &&
+                ev.rawY >= loc[1] && ev.rawY <= loc[1] + skipIntroBtn.height
+            if (inSkipBtn) {
+                scheduleSkipHide()
+                return super.dispatchTouchEvent(ev)
+            }
+        }
+
+        val frag = currentFragment()
         if (frag != null) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -139,6 +258,7 @@ class PlayerActivity : FragmentActivity() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!touchMoved) {
+                        showSkipIntroTemporarily()
                         val h = window.decorView.height
                         if (!frag.isControlsOverlayVisible) {
                             frag.showControlsWithAutoHide()
@@ -156,15 +276,47 @@ class PlayerActivity : FragmentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val frag = supportFragmentManager.findFragmentById(android.R.id.content) as? TvVideoFragment
+        val frag = currentFragment()
         if (frag != null) {
-            if (event.keyCode == KeyEvent.KEYCODE_BACK &&
-                event.action == KeyEvent.ACTION_DOWN &&
-                frag.isControlsOverlayVisible
-            ) {
-                frag.hideControlsNow()
-                return true
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                showSkipIntroTemporarily()
+
+                if (::skipIntroBtn.isInitialized && skipIntroBtn.hasFocus()) {
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            skipIntroBtn.performClick()
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            skipIntroBtn.clearFocus()
+                            frag.showControlsWithAutoHide()
+                            return true
+                        }
+                        KeyEvent.KEYCODE_BACK -> {
+                            skipIntroBtn.clearFocus()
+                            skipAutoHideRunnable.run()
+                            return true
+                        }
+                    }
+                }
+
+                if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP &&
+                    !frag.isControlsOverlayVisible &&
+                    ::skipIntroBtn.isInitialized &&
+                    skipIntroBtn.visibility == View.VISIBLE &&
+                    !skipIntroBtn.hasFocus()
+                ) {
+                    skipIntroBtn.requestFocus()
+                    scheduleSkipHide()
+                    return true
+                }
+
+                if (event.keyCode == KeyEvent.KEYCODE_BACK && frag.isControlsOverlayVisible) {
+                    frag.hideControlsNow()
+                    return true
+                }
             }
+
             if (frag.handleMediaKey(event)) return true
             val handled = super.dispatchKeyEvent(event)
             if (event.action == KeyEvent.ACTION_DOWN && frag.isControlsOverlayVisible) {
@@ -177,8 +329,15 @@ class PlayerActivity : FragmentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        skipHandler.removeCallbacksAndMessages(null)
         PlayerSession.active = false
         PlayerSession.cooldownUntil = System.currentTimeMillis() + 5000L
+    }
+
+    companion object {
+        private const val INTRO_SKIP_MS = 80_000L       // 01:20
+        private const val INTRO_WINDOW_MS = 180_000L    // 03:00
+        private const val INTRO_INACTIVITY_HIDE_MS = 7_000L
     }
 
     class TvVideoFragment : VideoSupportFragment() {
@@ -199,6 +358,21 @@ class PlayerActivity : FragmentActivity() {
         private val autoHideRunnable = Runnable {
             if (isAdded && player?.isPlaying == true) {
                 hideControlsOverlay(true)
+            }
+        }
+        private val progressTickRunnable = object : Runnable {
+            override fun run() {
+                val p = player ?: return
+                if (!isAdded) return
+                (activity as? PlayerActivity)?.onPlaybackProgress(
+                    positionMs = p.currentPosition,
+                    durationMs = p.duration,
+                    isLive = p.isCurrentMediaItemLive,
+                    firstStart = false
+                )
+                if (p.isPlaying && p.currentPosition < INTRO_WINDOW_MS) {
+                    uiHandler.postDelayed(this, 1000L)
+                }
             }
         }
 
@@ -304,8 +478,14 @@ class PlayerActivity : FragmentActivity() {
                         val firstStart = !started
                         started = true
                         scheduleAutoHide(if (firstStart) 2500L else 3500L)
+                        (activity as? PlayerActivity)?.onPlaybackProgress(
+                            exo.currentPosition, exo.duration, exo.isCurrentMediaItemLive, firstStart
+                        )
+                        uiHandler.removeCallbacks(progressTickRunnable)
+                        uiHandler.postDelayed(progressTickRunnable, 1000L)
                     } else {
                         cancelAutoHide()
+                        uiHandler.removeCallbacks(progressTickRunnable)
                     }
                 }
 
@@ -353,6 +533,19 @@ class PlayerActivity : FragmentActivity() {
             exo.setMediaSource(mediaSource)
             exo.prepare()
             exo.playWhenReady = true
+        }
+
+        fun isIntroWindowEligible(): Boolean {
+            val p = player ?: return false
+            if (p.isCurrentMediaItemLive) return false
+            if (p.duration > 0L && p.duration <= 90_000L) return false
+            return p.currentPosition < INTRO_WINDOW_MS
+        }
+
+        fun skipIntro(deltaMs: Long) {
+            val p = player ?: return
+            val target = p.currentPosition + deltaMs
+            p.seekTo(if (p.duration > 0L) target.coerceAtMost((p.duration - 2_000L).coerceAtLeast(0L)) else target)
         }
 
         fun showControlsWithAutoHide() {
@@ -518,6 +711,7 @@ class PlayerActivity : FragmentActivity() {
         override fun onPause() {
             super.onPause()
             cancelAutoHide()
+            uiHandler.removeCallbacks(progressTickRunnable)
             glue?.pause()
         }
 

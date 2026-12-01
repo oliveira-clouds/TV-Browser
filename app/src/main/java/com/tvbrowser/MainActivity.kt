@@ -28,12 +28,14 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
@@ -41,6 +43,9 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -50,6 +55,7 @@ private val SEGMENT_OR_STATIC = Regex("\\.(ts|m4s|aac|vtt|srt|js|mjs|css|png|jpe
 private val CANDIDATE_HINT = Regex("(m3u8|mpd|hls|dash|manifest|master|playlist|stream|live|vod|chunklist)", RegexOption.IGNORE_CASE)
 private val KNOWN_AD_HOST_OR_PATH = Regex("(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google|popads\\.net|popcash\\.net|propellerads|exoclick|juicyads|trafficjunky|adsterra|monetag|taboola\\.com|outbrain\\.com|/pagead/|/vast|/vmap)", RegexOption.IGNORE_CASE)
 private const val HOME_URL = "file:///android_asset/home.html"
+private const val DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
 internal object PlayerSession {
     val failedUrls = ConcurrentHashMap.newKeySet<String>()
@@ -67,6 +73,63 @@ private data class CapturedStream(
     val capturedAt: Long,
     val audioUrl: String? = null
 )
+
+private object BrowserPrefs {
+    private const val PREF = "tvb_prefs"
+    private const val KEY_ADBLOCK = "adblock_enabled"
+    private const val KEY_NATIVE_PLAYER = "native_player_enabled"
+    private const val KEY_DESKTOP = "desktop_mode"
+
+    private fun p(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+
+    fun isAdblockEnabled(ctx: Context) = p(ctx).getBoolean(KEY_ADBLOCK, true)
+    fun setAdblockEnabled(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean(KEY_ADBLOCK, v).apply()
+
+    fun isNativePlayerEnabled(ctx: Context) = p(ctx).getBoolean(KEY_NATIVE_PLAYER, true)
+    fun setNativePlayerEnabled(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean(KEY_NATIVE_PLAYER, v).apply()
+
+    fun isDesktopMode(ctx: Context) = p(ctx).getBoolean(KEY_DESKTOP, false)
+    fun setDesktopMode(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean(KEY_DESKTOP, v).apply()
+}
+
+private object HistoryStore {
+    private const val PREF = "tvb_prefs"
+    private const val KEY = "history"
+    private const val MAX_ITEMS = 60
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+
+    fun list(ctx: Context): JSONArray {
+        val raw = prefs(ctx).getString(KEY, null) ?: return JSONArray()
+        return try { JSONArray(raw) } catch (_: Throwable) { JSONArray() }
+    }
+
+    fun add(ctx: Context, title: String, url: String) {
+        if (!url.startsWith("http", true)) return
+        val cleanUrl = url.trim()
+        val cleanTitle = title.trim().ifEmpty { cleanUrl.substringAfter("://").substringBefore('/') }
+        val arr = list(ctx)
+        val out = JSONArray()
+        out.put(
+            JSONObject()
+                .put("title", cleanTitle)
+                .put("url", cleanUrl)
+                .put("ts", System.currentTimeMillis())
+        )
+        for (i in 0 until arr.length()) {
+            if (out.length() >= MAX_ITEMS) break
+            val item = arr.optJSONObject(i) ?: continue
+            if (!item.optString("url").equals(cleanUrl, ignoreCase = false)) {
+                out.put(item)
+            }
+        }
+        prefs(ctx).edit().putString(KEY, out.toString()).apply()
+    }
+
+    fun clear(ctx: Context) {
+        prefs(ctx).edit().remove(KEY).apply()
+    }
+}
 
 private object Favorites {
     private const val PREF = "tvb_prefs"
@@ -144,11 +207,17 @@ class MainActivity : Activity() {
     private lateinit var toolbar: LinearLayout
     private lateinit var input: EditText
     private lateinit var favBtn: Button
+    private lateinit var menuPanel: FrameLayout
+    private lateinit var menuList: LinearLayout
+    private lateinit var tabHistBtn: Button
+    private lateinit var tabCleanBtn: Button
+    private lateinit var tabSettingsBtn: Button
 
     private var video: View? = null
     private var exitVideo: WebChromeClient.CustomViewCallback? = null
     private var pseudoVideo = false
     private var lastBack = 0L
+    private var activeMenuTab = 0 // 0=Histórico, 1=Limpeza, 2=Ajustes
 
     @Volatile private var currentUrl = ""
     @Volatile private var lastStream: CapturedStream? = null
@@ -156,12 +225,18 @@ class MainActivity : Activity() {
     @Volatile private var ytAudioUrl: String? = null
     @Volatile private var ytStreamAt = 0L
     @Volatile private var lastUserActionAt = 0L
+    @Volatile private var adblockEnabled = true
+    @Volatile private var nativePlayerEnabled = true
+    @Volatile private var desktopMode = false
+
     private var currentTitle = ""
+    private var defaultUserAgent = ""
     private var userAgent = ""
 
     private val probedUrls = ConcurrentHashMap.newKeySet<String>()
     private val probeExecutor = Executors.newFixedThreadPool(2)
     private val handler = Handler(Looper.getMainLooper())
+    private val timeFmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
 
     inner class WebBridge {
         @JavascriptInterface
@@ -179,6 +254,11 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun openToolbar() {
             runOnUiThread { showToolbar(openKeyboard = true) }
+        }
+
+        @JavascriptInterface
+        fun openMenu() {
+            runOnUiThread { showMenu(0) }
         }
 
         @JavascriptInterface
@@ -221,6 +301,10 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        adblockEnabled = BrowserPrefs.isAdblockEnabled(this)
+        nativePlayerEnabled = BrowserPrefs.isNativePlayerEnabled(this)
+        desktopMode = BrowserPrefs.isDesktopMode(this)
+
         root = FrameLayout(this)
         wv = WebView(this)
         cursor = CursorView(this)
@@ -236,7 +320,9 @@ class MainActivity : Activity() {
             loadWithOverviewMode = true
             if (Build.VERSION.SDK_INT >= 27) safeBrowsingEnabled = false
         }
-        userAgent = wv.settings.userAgentString ?: ""
+        defaultUserAgent = wv.settings.userAgentString ?: ""
+        applyUserAgent()
+
         wv.setBackgroundColor(Color.BLACK)
         wv.addJavascriptInterface(WebBridge(), "TVB")
 
@@ -249,7 +335,9 @@ class MainActivity : Activity() {
                     return null
                 }
                 val referer = r.requestHeaders?.get("Referer") ?: currentUrl.ifEmpty { u }
-                if (Adblock.check(u, referer, Adblock.typeOf(u)) || KNOWN_AD_HOST_OR_PATH.containsMatchIn(u)) {
+                if (adblockEnabled &&
+                    (Adblock.check(u, referer, Adblock.typeOf(u)) || KNOWN_AD_HOST_OR_PATH.containsMatchIn(u))
+                ) {
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 if (r.method.equals("GET", ignoreCase = true)) {
@@ -270,14 +358,19 @@ class MainActivity : Activity() {
                 resetPageStreams()
                 if (pseudoVideo) exitPseudoVideo()
                 updateBarAndStar()
-                applyCosmetics(url)
+                if (adblockEnabled) applyCosmetics(url)
             }
 
             override fun onPageFinished(v: WebView, url: String) {
                 currentTitle = v.title ?: ""
                 updateBarAndStar()
-                applyCosmetics(url)
-                probeGeneric(url)
+                if (url.startsWith("http", true) && !isAdNavigation(url)) {
+                    HistoryStore.add(this@MainActivity, currentTitle, url)
+                }
+                if (adblockEnabled) {
+                    applyCosmetics(url)
+                    probeGeneric(url)
+                }
                 installVideoWatcher()
             }
         }
@@ -326,7 +419,9 @@ class MainActivity : Activity() {
 
         cursor.web = wv
         cursor.onTopEdge = {
-            if (video == null && !pseudoVideo) showToolbar(openKeyboard = false)
+            if (video == null && !pseudoVideo && menuPanel.visibility != View.VISIBLE) {
+                showToolbar(openKeyboard = false)
+            }
         }
 
         bar = TextView(this).apply {
@@ -343,6 +438,9 @@ class MainActivity : Activity() {
         toolbar = buildToolbar()
         toolbar.visibility = View.GONE
 
+        menuPanel = buildMenuPanel()
+        menuPanel.visibility = View.GONE
+
         root.addView(wv, FrameLayout.LayoutParams(-1, -1))
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
         root.addView(bar, FrameLayout.LayoutParams(-2, -2).apply {
@@ -351,10 +449,17 @@ class MainActivity : Activity() {
         root.addView(toolbar, FrameLayout.LayoutParams(-1, -2).apply {
             setMargins(dp(10), dp(10), dp(10), 0)
         })
+        root.addView(menuPanel, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
         wv.loadUrl(HOME_URL)
         Adblock.start(this)
+    }
+
+    private fun applyUserAgent() {
+        val target = if (desktopMode) DESKTOP_UA else defaultUserAgent
+        wv.settings.userAgentString = target
+        userAgent = wv.settings.userAgentString ?: target
     }
 
     private fun resetPageStreams() {
@@ -373,6 +478,7 @@ class MainActivity : Activity() {
     private fun isAdNavigation(url: String): Boolean {
         if (!url.startsWith("http", true)) return false
         if (PlayerSession.active && originOf(url) != originOf(currentUrl)) return true
+        if (!adblockEnabled) return false
         return KNOWN_AD_HOST_OR_PATH.containsMatchIn(url) ||
             Adblock.check(url, currentUrl, "document") ||
             Adblock.check(url, currentUrl, "subdocument")
@@ -481,7 +587,7 @@ class MainActivity : Activity() {
     private fun recentUserAction() = System.currentTimeMillis() - lastUserActionAt < 12_000L
 
     private fun canAutoLaunchPlayer() =
-        !PlayerSession.active && System.currentTimeMillis() >= PlayerSession.cooldownUntil
+        nativePlayerEnabled && !PlayerSession.active && System.currentTimeMillis() >= PlayerSession.cooldownUntil
 
     private fun hasPlayableStream(): Boolean {
         val s = lastStream
@@ -602,6 +708,7 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         bar.visibility = View.GONE
         toolbar.visibility = View.GONE
+        menuPanel.visibility = View.GONE
         cursor.targetView = target
         cursor.visibility = View.VISIBLE
         cursor.bringToFront()
@@ -633,7 +740,7 @@ class MainActivity : Activity() {
             isFocusable = true
             isFocusableInTouchMode = false
             background = pillBg(0xFF243252.toInt(), 0x44FFFFFF)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(11), dp(6), dp(11), dp(6))
             minWidth = 0; minimumWidth = 0
             setOnFocusChangeListener { v, has ->
                 v.background = pillBg(
@@ -694,9 +801,10 @@ class MainActivity : Activity() {
             ).show()
         }
 
+        val btnMenu = navBtn("☰") { hideToolbar(); showMenu(0) }
         val btnClose = navBtn("✕") { hideToolbar() }
 
-        val gap = dp(6)
+        val gap = dp(5)
         box.addView(btnBack, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
         box.addView(btnFwd, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
         box.addView(btnReload, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
@@ -704,8 +812,277 @@ class MainActivity : Activity() {
         box.addView(input, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
         box.addView(btnGo, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
         box.addView(favBtn, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
+        box.addView(btnMenu, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
         box.addView(btnClose, LinearLayout.LayoutParams(-2, -2))
         return box
+    }
+
+    private fun buildMenuPanel(): FrameLayout {
+        val backdrop = FrameLayout(this).apply {
+            setBackgroundColor(0xB8050A14.toInt())
+            isClickable = true
+            isFocusable = false
+            setOnClickListener { hideMenu() }
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pillBg(0xFF0F172A.toInt(), 0xFF3DDC84.toInt())
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            isClickable = true
+        }
+
+        val tabsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        fun tabBtn(label: String, onClick: () -> Unit) = Button(this).apply {
+            text = label
+            textSize = 14f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            isFocusable = true
+            isFocusableInTouchMode = false
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            minWidth = 0; minimumWidth = 0
+            setOnFocusChangeListener { _, _ -> refreshMenuTabStyles() }
+            setOnClickListener { onClick() }
+        }
+
+        tabHistBtn = tabBtn("Histórico") { activeMenuTab = 0; renderMenuContent() }
+        tabCleanBtn = tabBtn("Limpeza") { activeMenuTab = 1; renderMenuContent() }
+        tabSettingsBtn = tabBtn("Ajustes") { activeMenuTab = 2; renderMenuContent() }
+        val btnCloseMenu = tabBtn("✕") { hideMenu() }.apply {
+            background = pillBg(0xFF243252.toInt(), 0x44FFFFFF)
+            setOnFocusChangeListener { v, has ->
+                v.background = pillBg(
+                    if (has) 0xFFEF4444.toInt() else 0xFF243252.toInt(),
+                    if (has) 0xFFFFFFFF.toInt() else 0x44FFFFFF
+                )
+            }
+        }
+
+        val gap = dp(8)
+        tabsRow.addView(tabHistBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
+        tabsRow.addView(tabCleanBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
+        tabsRow.addView(tabSettingsBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
+        tabsRow.addView(btnCloseMenu, LinearLayout.LayoutParams(-2, -2))
+
+        menuList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        val scroll = ScrollView(this).apply {
+            addView(menuList, FrameLayout.LayoutParams(-1, -2))
+        }
+
+        card.addView(tabsRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        card.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        backdrop.addView(card, FrameLayout.LayoutParams(-1, -1).apply {
+            setMargins(dp(24), dp(24), dp(24), dp(24))
+        })
+        return backdrop
+    }
+
+    private fun refreshMenuTabStyles() {
+        val tabs = listOf(tabHistBtn to 0, tabCleanBtn to 1, tabSettingsBtn to 2)
+        for ((btn, idx) in tabs) {
+            val active = activeMenuTab == idx
+            val focused = btn.hasFocus()
+            btn.background = pillBg(
+                when {
+                    active -> 0xFF1F3B34.toInt()
+                    focused -> 0xFF2F4575.toInt()
+                    else -> 0xFF1E293B.toInt()
+                },
+                when {
+                    focused -> 0xFF3DDC84.toInt()
+                    active -> 0xAA3DDC84.toInt()
+                    else -> 0x33FFFFFF
+                }
+            )
+            btn.setTextColor(if (active) 0xFF3DDC84.toInt() else Color.WHITE)
+        }
+    }
+
+    private fun menuItemButton(title: String, subtitle: String? = null, accent: Boolean = false, onClick: () -> Unit): Button {
+        val label = if (subtitle.isNullOrBlank()) title else "$title\n$subtitle"
+        return Button(this).apply {
+            text = label
+            textSize = 14f
+            isAllCaps = false
+            gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
+            setTextColor(if (accent) 0xFF3DDC84.toInt() else Color.WHITE)
+            isFocusable = true
+            isFocusableInTouchMode = false
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = pillBg(0xFF16223C.toInt(), 0x33FFFFFF)
+            setOnFocusChangeListener { v, has ->
+                v.background = pillBg(
+                    if (has) 0xFF24365C.toInt() else 0xFF16223C.toInt(),
+                    if (has) 0xFF3DDC84.toInt() else 0x33FFFFFF
+                )
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun renderMenuContent() {
+        refreshMenuTabStyles()
+        menuList.removeAllViews()
+        val rowMargin = dp(8)
+
+        when (activeMenuTab) {
+            0 -> {
+                val arr = HistoryStore.list(this)
+                if (arr.length() == 0) {
+                    menuList.addView(TextView(this).apply {
+                        text = "Nenhum site visitado no histórico ainda."
+                        setTextColor(0xFF94A3B8.toInt())
+                        textSize = 15f
+                        setPadding(dp(12), dp(24), dp(12), dp(24))
+                        gravity = Gravity.CENTER
+                    })
+                } else {
+                    menuList.addView(
+                        menuItemButton("🗑  Limpar todo o histórico", accent = true) {
+                            HistoryStore.clear(this)
+                            wv.clearHistory()
+                            Toast.makeText(this, "Histórico limpo", Toast.LENGTH_SHORT).show()
+                            renderMenuContent()
+                        },
+                        LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                    )
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val t = obj.optString("title").ifBlank { short(obj.optString("url")) }
+                        val u = obj.optString("url")
+                        val ts = obj.optLong("ts")
+                        val whenStr = if (ts > 0) timeFmt.format(Date(ts)) else ""
+                        val sub = "${short(u)}  •  $whenStr"
+                        menuList.addView(
+                            menuItemButton(t, sub) {
+                                hideMenu()
+                                wv.loadUrl(u)
+                            },
+                            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                        )
+                    }
+                }
+            }
+
+            1 -> {
+                menuList.addView(
+                    menuItemButton("Limpar Histórico de Navegação", "Apaga a lista de páginas visitadas") {
+                        HistoryStore.clear(this)
+                        wv.clearHistory()
+                        Toast.makeText(this, "Histórico apagado", Toast.LENGTH_SHORT).show()
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                )
+                menuList.addView(
+                    menuItemButton("Limpar Cache", "Remove arquivos temporários para liberar espaço") {
+                        wv.clearCache(true)
+                        Toast.makeText(this, "Cache limpo", Toast.LENGTH_SHORT).show()
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                )
+                menuList.addView(
+                    menuItemButton("Limpar Cookies e Dados de Sites", "Encerra sessões e limpa dados salvos pelos sites") {
+                        CookieManager.getInstance().removeAllCookies(null)
+                        CookieManager.getInstance().flush()
+                        WebStorage.getInstance().deleteAllData()
+                        Toast.makeText(this, "Cookies e dados limpos", Toast.LENGTH_SHORT).show()
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                )
+                menuList.addView(
+                    menuItemButton("Limpar Tudo (Histórico + Cache + Cookies)", "Restaura navegação limpa sem apagar favoritos", accent = true) {
+                        HistoryStore.clear(this)
+                        wv.clearHistory()
+                        wv.clearCache(true)
+                        CookieManager.getInstance().removeAllCookies(null)
+                        CookieManager.getInstance().flush()
+                        WebStorage.getInstance().deleteAllData()
+                        Toast.makeText(this, "Histórico, cache e cookies limpos", Toast.LENGTH_SHORT).show()
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                )
+            }
+
+            2 -> {
+                menuList.addView(
+                    menuItemButton(
+                        "Bloqueio de Anúncios (Adblock): ${if (adblockEnabled) "ATIVADO" else "DESATIVADO"}",
+                        "Bloqueia popups, trackers e banners nos sites",
+                        accent = adblockEnabled
+                    ) {
+                        adblockEnabled = !adblockEnabled
+                        BrowserPrefs.setAdblockEnabled(this, adblockEnabled)
+                        renderMenuContent()
+                        if (currentUrl.startsWith("http", true)) wv.reload()
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                )
+                menuList.addView(
+                    menuItemButton(
+                        "Player Nativo Automático (TV): ${if (nativePlayerEnabled) "ATIVADO" else "DESATIVADO"}",
+                        "Abre streams compatíveis direto no player nativo",
+                        accent = nativePlayerEnabled
+                    ) {
+                        nativePlayerEnabled = !nativePlayerEnabled
+                        BrowserPrefs.setNativePlayerEnabled(this, nativePlayerEnabled)
+                        renderMenuContent()
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                )
+                menuList.addView(
+                    menuItemButton(
+                        "Modo Desktop (Versão PC): ${if (desktopMode) "ATIVADO" else "DESATIVADO"}",
+                        "Solicita versão de computador aos sites",
+                        accent = desktopMode
+                    ) {
+                        desktopMode = !desktopMode
+                        BrowserPrefs.setDesktopMode(this, desktopMode)
+                        applyUserAgent()
+                        renderMenuContent()
+                        if (currentUrl.startsWith("http", true)) wv.reload()
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                )
+                menuList.addView(
+                    menuItemButton("Ir para Página Inicial", "Abre seus favoritos e busca") {
+                        hideMenu()
+                        wv.loadUrl(HOME_URL)
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                )
+            }
+        }
+    }
+
+    private fun showMenu(tab: Int) {
+        cursor.stopAll()
+        toolbar.visibility = View.GONE
+        activeMenuTab = tab
+        menuPanel.visibility = View.VISIBLE
+        menuPanel.bringToFront()
+        renderMenuContent()
+        when (tab) {
+            1 -> tabCleanBtn.requestFocus()
+            2 -> tabSettingsBtn.requestFocus()
+            else -> tabHistBtn.requestFocus()
+        }
+    }
+
+    private fun hideMenu() {
+        menuPanel.visibility = View.GONE
+        if (video == null && !pseudoVideo) {
+            bar.visibility = View.VISIBLE
+            bar.bringToFront()
+        }
     }
 
     private fun pillBg(fill: Int, stroke: Int) = GradientDrawable().apply {
@@ -727,7 +1104,7 @@ class MainActivity : Activity() {
 
     private fun openVideo(url: String): Boolean {
         if (!VIDEO_EXT.containsMatchIn(url)) return false
-        if (PlayerSession.hasFailed(url) || !canAutoLaunchPlayer()) return false
+        if (!nativePlayerEnabled || PlayerSession.hasFailed(url) || !canAutoLaunchPlayer()) return false
         launchNativePlayer(CapturedStream(url, inferMime(url), currentUrl, originOf(currentUrl), System.currentTimeMillis()))
         return true
     }
@@ -806,6 +1183,7 @@ class MainActivity : Activity() {
 
     private fun showToolbar(openKeyboard: Boolean) {
         cursor.stopAll()
+        menuPanel.visibility = View.GONE
         updateBarAndStar()
         toolbar.visibility = View.VISIBLE
         bar.visibility = View.GONE
@@ -823,7 +1201,7 @@ class MainActivity : Activity() {
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(input.windowToken, 0)
         toolbar.visibility = View.GONE
-        if (video == null && !pseudoVideo) bar.visibility = View.VISIBLE
+        if (video == null && !pseudoVideo && menuPanel.visibility != View.VISIBLE) bar.visibility = View.VISIBLE
         input.clearFocus()
     }
 
@@ -848,6 +1226,14 @@ class MainActivity : Activity() {
         val code = event.keyCode
         val down = event.action == KeyEvent.ACTION_DOWN
         val up = event.action == KeyEvent.ACTION_UP
+
+        if (menuPanel.visibility == View.VISIBLE) {
+            if (down && (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_MENU)) {
+                hideMenu()
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
 
         if (toolbar.visibility == View.VISIBLE) {
             if (down) {
@@ -936,7 +1322,7 @@ class MainActivity : Activity() {
             ytVideoUrl = null
             ytAudioUrl = null
         }
-        if (currentUrl.startsWith("http", true)) {
+        if (adblockEnabled && currentUrl.startsWith("http", true)) {
             applyCosmetics(currentUrl)
             probeGeneric(currentUrl)
         }
