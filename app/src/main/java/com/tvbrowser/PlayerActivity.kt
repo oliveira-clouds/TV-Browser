@@ -1,14 +1,20 @@
 package com.tvbrowser
 
 import android.content.Context
+import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.fragment.app.FragmentActivity
 import androidx.leanback.app.VideoSupportFragment
@@ -21,6 +27,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -34,8 +41,8 @@ import androidx.media3.ui.leanback.LeanbackPlayerAdapter
 
 /**
  * Player nativo oficial Android TV usando Media3 + Leanback:
- * - VideoSupportFragment + PlaybackTransportControlGlue + LeanbackPlayerAdapter
- * - Suporte a HLS, DASH, MP4 e faixas combinadas (MergingMediaSource)
+ * - Tela cheia imersiva + sensorLandscape no celular
+ * - Recálculo automático de proporção + modo Ajustar/Preencher
  */
 @OptIn(UnstableApi::class)
 class PlayerActivity : FragmentActivity() {
@@ -44,6 +51,13 @@ class PlayerActivity : FragmentActivity() {
         setTheme(androidx.leanback.R.style.Theme_Leanback)
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        enterImmersive()
         PlayerSession.active = true
 
         val uri = intent.data
@@ -70,6 +84,32 @@ class PlayerActivity : FragmentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) enterImmersive()
+    }
+
+    private fun enterImmersive() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                it.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                )
+        }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val frag = supportFragmentManager.findFragmentById(android.R.id.content) as? TvVideoFragment
         if (frag != null && frag.handleMediaKey(event)) return true
@@ -91,12 +131,25 @@ class PlayerActivity : FragmentActivity() {
         private var streamUrl: String = ""
         private var started = false
 
+        private var vidWidth = 0
+        private var vidHeight = 0
+        private var vidRatio = 1f
+        private var cropToFill = false
+
         private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
             val p = player ?: return@OnAudioFocusChangeListener
             when (change) {
                 AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> p.pause()
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> p.volume = 0.3f
                 AudioManager.AUDIOFOCUS_GAIN -> p.volume = 1.0f
+            }
+        }
+
+        override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+            super.onViewCreated(view, savedInstanceState)
+            view.setBackgroundColor(Color.BLACK)
+            view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                updateVideoSurfaceSize()
             }
         }
 
@@ -182,6 +235,15 @@ class PlayerActivity : FragmentActivity() {
                     if (isPlaying) started = true
                 }
 
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        vidWidth = videoSize.width
+                        vidHeight = videoSize.height
+                        vidRatio = if (videoSize.pixelWidthHeightRatio > 0f) videoSize.pixelWidthHeightRatio else 1f
+                        updateVideoSurfaceSize()
+                    }
+                }
+
                 override fun onPlaybackStateChanged(state: Int) {
                     if (state == Player.STATE_ENDED && isAdded) {
                         requireActivity().finish()
@@ -196,7 +258,16 @@ class PlayerActivity : FragmentActivity() {
             val leanbackAdapter = LeanbackPlayerAdapter(ctx, exo, 250)
             adapter = leanbackAdapter
 
-            glue = TvTransportGlue(ctx, leanbackAdapter, exo).apply {
+            glue = TvTransportGlue(ctx, leanbackAdapter, exo) {
+                cropToFill = !cropToFill
+                updateVideoSurfaceSize()
+                Toast.makeText(
+                    ctx,
+                    if (cropToFill) "Tela: Preencher" else "Tela: Ajustar",
+                    Toast.LENGTH_SHORT
+                ).show()
+                cropToFill
+            }.apply {
                 host = VideoSupportFragmentGlueHost(this@TvVideoFragment)
                 isControlsOverlayAutoHideEnabled = true
                 isSeekEnabled = true
@@ -207,6 +278,67 @@ class PlayerActivity : FragmentActivity() {
             exo.setMediaSource(mediaSource)
             exo.prepare()
             exo.playWhenReady = true
+        }
+
+        override fun onVideoSizeChanged(width: Int, height: Int) {
+            if (width > 0 && height > 0 && vidWidth == 0) {
+                vidWidth = width
+                vidHeight = height
+            }
+            updateVideoSurfaceSize()
+        }
+
+        private fun updateVideoSurfaceSize() {
+            val root = view ?: return
+            val sv = surfaceView ?: return
+            val sw = root.width
+            val sh = root.height
+            if (sw <= 0 || sh <= 0) return
+
+            val lp = (sv.layoutParams as? FrameLayout.LayoutParams)
+                ?: FrameLayout.LayoutParams(sw, sh, Gravity.CENTER)
+
+            if (vidWidth <= 0 || vidHeight <= 0) {
+                if (lp.width != sw || lp.height != sh || lp.gravity != Gravity.CENTER) {
+                    lp.width = sw
+                    lp.height = sh
+                    lp.gravity = Gravity.CENTER
+                    sv.layoutParams = lp
+                }
+                return
+            }
+
+            val effectiveW = vidWidth * vidRatio
+            val effectiveH = vidHeight.toFloat()
+            val videoAspect = effectiveW / effectiveH
+            val screenAspect = sw.toFloat() / sh.toFloat()
+
+            val targetW: Int
+            val targetH: Int
+            if (cropToFill) {
+                if (screenAspect > videoAspect) {
+                    targetW = sw
+                    targetH = (sw / videoAspect).toInt().coerceAtLeast(1)
+                } else {
+                    targetH = sh
+                    targetW = (sh * videoAspect).toInt().coerceAtLeast(1)
+                }
+            } else {
+                if (screenAspect > videoAspect) {
+                    targetH = sh
+                    targetW = (sh * videoAspect).toInt().coerceAtLeast(1)
+                } else {
+                    targetW = sw
+                    targetH = (sw / videoAspect).toInt().coerceAtLeast(1)
+                }
+            }
+
+            if (lp.width != targetW || lp.height != targetH || lp.gravity != Gravity.CENTER) {
+                lp.width = targetW
+                lp.height = targetH
+                lp.gravity = Gravity.CENTER
+                sv.layoutParams = lp
+            }
         }
 
         private fun failAndReturn() {
@@ -295,16 +427,25 @@ class PlayerActivity : FragmentActivity() {
     class TvTransportGlue(
         context: Context,
         adapter: LeanbackPlayerAdapter,
-        private val exo: ExoPlayer
+        private val exo: ExoPlayer,
+        private val onToggleAspect: () -> Boolean
     ) : PlaybackTransportControlGlue<LeanbackPlayerAdapter>(context, adapter) {
 
         private val rewindAction = PlaybackControlsRow.RewindAction(context)
         private val fastForwardAction = PlaybackControlsRow.FastForwardAction(context)
+        private val aspectAction = Action(9001L, "Tela: Ajustar")
+        private var secAdapter: ArrayObjectAdapter? = null
 
         override fun onCreatePrimaryActions(primaryActionsAdapter: ArrayObjectAdapter) {
             super.onCreatePrimaryActions(primaryActionsAdapter)
             primaryActionsAdapter.add(rewindAction)
             primaryActionsAdapter.add(fastForwardAction)
+        }
+
+        override fun onCreateSecondaryActions(secondaryActionsAdapter: ArrayObjectAdapter) {
+            super.onCreateSecondaryActions(secondaryActionsAdapter)
+            secAdapter = secondaryActionsAdapter
+            secondaryActionsAdapter.add(aspectAction)
         }
 
         override fun onActionClicked(action: Action) {
@@ -313,6 +454,14 @@ class PlayerActivity : FragmentActivity() {
                 fastForwardAction -> {
                     val target = exo.currentPosition + 15_000L
                     exo.seekTo(if (exo.duration > 0) target.coerceAtMost(exo.duration) else target)
+                }
+                aspectAction -> {
+                    val filled = onToggleAspect()
+                    aspectAction.label1 = if (filled) "Tela: Preencher" else "Tela: Ajustar"
+                    secAdapter?.let { sa ->
+                        val idx = sa.indexOf(aspectAction)
+                        if (idx >= 0) sa.replace(idx, aspectAction)
+                    }
                 }
                 else -> super.onActionClicked(action)
             }

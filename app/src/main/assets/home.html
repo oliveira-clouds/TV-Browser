@@ -2,40 +2,290 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>TV Browser</title>
 <style>
-body{background:#10182A;color:#fff;font-family:sans-serif;margin:0;padding:36px 40px;text-align:center}
-h1{font-size:38px;margin:0 0 24px}
-.search{display:flex;justify-content:center;gap:12px;max-width:760px;margin:0 auto}
-#q{flex:1;font-size:24px;padding:15px 22px;border-radius:14px;border:0;outline:0;background:#1E2A45;color:#fff}
-#urlBtn{font-size:20px;padding:15px 22px;border-radius:14px;border:0;background:#3DDC84;color:#10182A;font-weight:bold;cursor:pointer}
-.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;max-width:920px;margin:34px auto 0}
-.card{position:relative;background:#1E2A45;border-radius:16px}
-.card a{color:#fff;text-decoration:none;padding:26px 12px;font-size:21px;display:block;border-radius:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.card a:hover,.card a:focus{background:#2A3A5F}
-.rm{position:absolute;top:6px;right:8px;background:rgba(0,0,0,.35);color:#cbd5e1;border:0;border-radius:50%;width:28px;height:28px;font-size:16px;line-height:28px;cursor:pointer;padding:0}
-.rm:hover{background:#ef4444;color:#fff}
-p{color:#8892A6;margin-top:34px;font-size:16px}
+  *,*::before,*::after{box-sizing:border-box}
+  html,body{min-height:100%;margin:0}
+  body{
+    background:radial-gradient(circle at 50% -10%,#1D2D50 0%,#0E1526 52%,#080D18 100%);
+    color:#F8FAFC;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    padding:28px 18px 40px;
+    -webkit-tap-highlight-color:transparent;
+  }
+  .wrap{max-width:1040px;margin:0 auto}
+
+  .brand{
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    gap:12px;
+    margin-bottom:24px;
+  }
+  .logo{
+    width:42px;height:42px;
+    border-radius:12px;
+    background:linear-gradient(135deg,#3DDC84 0%,#10B981 100%);
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:0 8px 22px rgba(61,220,132,.25);
+    flex-shrink:0;
+  }
+  .brand h1{
+    margin:0;
+    font-size:28px;
+    font-weight:700;
+    letter-spacing:-.4px;
+  }
+
+  .search-bar{
+    display:flex;
+    flex-wrap:wrap;
+    gap:10px;
+    max-width:780px;
+    margin:0 auto 28px;
+  }
+  .search-form{
+    flex:1 1 240px;
+    display:flex;
+    background:#16223C;
+    border:1px solid rgba(255,255,255,.10);
+    border-radius:14px;
+    padding:4px;
+    transition:border-color .15s ease,box-shadow .15s ease;
+  }
+  .search-form:focus-within{
+    border-color:#3DDC84;
+    box-shadow:0 0 0 3px rgba(61,220,132,.18);
+  }
+  #q{
+    flex:1;
+    min-width:0;
+    background:transparent;
+    border:0;
+    outline:0;
+    color:#fff;
+    font-size:17px;
+    padding:11px 14px;
+  }
+  #q::placeholder{color:#8B98B1}
+  .go-btn{
+    border:0;
+    border-radius:10px;
+    background:#263861;
+    color:#fff;
+    font-size:15px;
+    font-weight:600;
+    padding:0 16px;
+    cursor:pointer;
+  }
+  .go-btn:hover,.go-btn:focus{background:#334A7D;outline:0}
+  #urlBtn{
+    flex:0 0 auto;
+    border:0;
+    border-radius:14px;
+    background:linear-gradient(135deg,#3DDC84 0%,#22C55E 100%);
+    color:#07130D;
+    font-size:15px;
+    font-weight:700;
+    padding:13px 20px;
+    cursor:pointer;
+    box-shadow:0 6px 18px rgba(61,220,132,.22);
+    transition:transform .12s ease,filter .12s ease;
+  }
+  #urlBtn:hover,#urlBtn:focus{filter:brightness(1.06);transform:translateY(-1px);outline:0}
+
+  .sec-title{
+    font-size:13px;
+    font-weight:600;
+    text-transform:uppercase;
+    letter-spacing:.08em;
+    color:#8B98B1;
+    margin:0 0 12px 4px;
+  }
+
+  .grid{
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:12px;
+  }
+  .card{
+    position:relative;
+    background:#152038;
+    border:1px solid rgba(255,255,255,.08);
+    border-radius:16px;
+    transition:transform .14s ease,border-color .14s ease,background .14s ease,box-shadow .14s ease;
+  }
+  .card:hover,.card:focus-within{
+    background:#1C2B4B;
+    border-color:#3DDC84;
+    transform:translateY(-2px);
+    box-shadow:0 10px 24px rgba(0,0,0,.35);
+  }
+  .card a{
+    display:flex;
+    align-items:center;
+    gap:12px;
+    padding:15px 38px 15px 14px;
+    color:#F8FAFC;
+    text-decoration:none;
+    border-radius:16px;
+    outline:0;
+    min-width:0;
+  }
+  .badge{
+    width:40px;height:40px;
+    border-radius:11px;
+    display:flex;align-items:center;justify-content:center;
+    font-size:16px;
+    font-weight:800;
+    color:#fff;
+    flex-shrink:0;
+    letter-spacing:-.5px;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.25);
+  }
+  .meta{min-width:0;flex:1}
+  .title{
+    display:block;
+    font-size:16px;
+    font-weight:600;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+  }
+  .host{
+    display:block;
+    font-size:12px;
+    color:#8B98B1;
+    margin-top:2px;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+  }
+  .rm{
+    position:absolute;
+    top:8px;right:8px;
+    width:26px;height:26px;
+    border-radius:50%;
+    border:0;
+    background:rgba(255,255,255,.08);
+    color:#94A3B8;
+    font-size:16px;
+    line-height:26px;
+    text-align:center;
+    cursor:pointer;
+    padding:0;
+  }
+  .rm:hover,.rm:focus{background:#EF4444;color:#fff;outline:0}
+
+  .empty{
+    grid-column:1 / -1;
+    text-align:center;
+    color:#8B98B1;
+    background:rgba(255,255,255,.03);
+    border:1px dashed rgba(255,255,255,.12);
+    border-radius:16px;
+    padding:28px 16px;
+    font-size:15px;
+  }
+  .hint{
+    text-align:center;
+    color:#7B88A3;
+    font-size:13px;
+    line-height:1.5;
+    margin:28px auto 0;
+    max-width:640px;
+  }
+
+  @media (max-width:480px){
+    #urlBtn{width:100%}
+  }
+  @media (min-width:600px){
+    body{padding:36px 28px 48px}
+    .grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+    .brand h1{font-size:34px}
+    #q{font-size:19px}
+  }
+  @media (min-width:920px){
+    body{padding:44px 40px 52px}
+    .grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+    .brand h1{font-size:38px}
+    .logo{width:48px;height:48px}
+    .card a{padding:18px 40px 18px 16px}
+    .badge{width:44px;height:44px;font-size:17px}
+    .title{font-size:18px}
+    .hint{font-size:15px}
+  }
 </style>
 </head>
 <body>
-<h1>TV Browser</h1>
-<div class="search">
-  <form action="https://www.google.com/search" style="flex:1;display:flex"><input id="q" name="q" placeholder="Buscar no Google" autocomplete="off"></form>
-  <button id="urlBtn" type="button" onclick="if(window.TVB)TVB.openToolbar()">Digitar URL</button>
+<div class="wrap">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="#07130D">
+        <path d="M8 5.5v13l11-6.5-11-6.5z"/>
+      </svg>
+    </div>
+    <h1>TV Browser</h1>
+  </div>
+
+  <div class="search-bar">
+    <form class="search-form" action="https://www.google.com/search">
+      <input id="q" name="q" placeholder="Buscar no Google..." autocomplete="off">
+      <button class="go-btn" type="submit">Buscar</button>
+    </form>
+    <button id="urlBtn" type="button" onclick="if(window.TVB)TVB.openToolbar()">Digitar URL</button>
+  </div>
+
+  <div class="sec-title">Favoritos</div>
+  <div id="grid" class="grid"></div>
+
+  <p class="hint">Na TV: seta ↑ até o topo ou botão MENU para barra de endereço e favoritos (★). No celular: toque no topo ou em "Digitar URL".</p>
 </div>
-<div id="grid" class="grid"></div>
-<p>Seta ↑ no topo, botão MENU ou clique em "Digitar URL" para abrir a barra de endereço e favoritos (★)</p>
+
 <script>
+var PALETTE=[
+  'linear-gradient(135deg,#EF4444,#DC2626)',
+  'linear-gradient(135deg,#3B82F6,#2563EB)',
+  'linear-gradient(135deg,#10B981,#059669)',
+  'linear-gradient(135deg,#F59E0B,#D97706)',
+  'linear-gradient(135deg,#8B5CF6,#7C3AED)',
+  'linear-gradient(135deg,#EC4899,#DB2777)',
+  'linear-gradient(135deg,#06B6D4,#0891B2)'
+];
+function hostOf(u){
+  try{return u.replace(/^https?:\/\//i,'').split('/')[0].replace(/^www\./i,'')}catch(e){return u}
+}
+function colorFor(s){
+  var h=0;for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;
+  return PALETTE[Math.abs(h)%PALETTE.length];
+}
 function renderFavs(){
   var g=document.getElementById('grid');
   g.innerHTML='';
   var list=[];
   try{if(window.TVB)list=JSON.parse(TVB.getFavorites()||'[]')}catch(e){}
+  if(!list.length){
+    var em=document.createElement('div');
+    em.className='empty';
+    em.textContent='Nenhum favorito salvo ainda. Abra um site e toque na estrela (☆) na barra de endereço.';
+    g.appendChild(em);
+    return;
+  }
   list.forEach(function(item){
+    var title=(item.title||hostOf(item.url)||'Site').trim();
+    var host=hostOf(item.url||'');
     var d=document.createElement('div');d.className='card';
-    var a=document.createElement('a');a.href=item.url;a.textContent=item.title||item.url;
+    var a=document.createElement('a');a.href=item.url;
+    var badge=document.createElement('span');
+    badge.className='badge';
+    badge.style.background=colorFor(title);
+    badge.textContent=title.slice(0,2).toUpperCase();
+    var meta=document.createElement('span');meta.className='meta';
+    var t=document.createElement('span');t.className='title';t.textContent=title;
+    var h=document.createElement('span');h.className='host';h.textContent=host;
+    meta.appendChild(t);meta.appendChild(h);
+    a.appendChild(badge);a.appendChild(meta);
     var b=document.createElement('button');b.type='button';b.className='rm';b.textContent='×';
     b.onclick=function(ev){ev.preventDefault();ev.stopPropagation();if(window.TVB)TVB.removeFavorite(item.url)};
     d.appendChild(a);d.appendChild(b);g.appendChild(d);
