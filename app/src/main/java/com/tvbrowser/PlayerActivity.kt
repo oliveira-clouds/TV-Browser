@@ -57,7 +57,6 @@ class PlayerActivity : FragmentActivity() {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-        enterImmersive()
         PlayerSession.active = true
 
         val uri = intent.data
@@ -82,6 +81,8 @@ class PlayerActivity : FragmentActivity() {
                 .replace(android.R.id.content, frag)
                 .commit()
         }
+
+        window.decorView.post { enterImmersive() }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -90,14 +91,17 @@ class PlayerActivity : FragmentActivity() {
     }
 
     private fun enterImmersive() {
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
-            window.insetsController?.let {
-                it.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                it.systemBarsBehavior =
-                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val ic = window.insetsController
+                if (ic != null) {
+                    window.setDecorFitsSystemWindows(false)
+                    ic.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    ic.systemBarsBehavior =
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    return
+                }
             }
-        } else {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = (
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
@@ -151,6 +155,7 @@ class PlayerActivity : FragmentActivity() {
             view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 updateVideoSurfaceSize()
             }
+            view.post { updateVideoSurfaceSize() }
         }
 
         override fun onCreate(savedInstanceState: Bundle?) {
