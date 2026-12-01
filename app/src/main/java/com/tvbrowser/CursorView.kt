@@ -11,11 +11,8 @@ import android.view.View
 import android.webkit.WebView
 
 /**
- * Cursor de mouse virtual a 60fps para controle remoto de TV:
- * - Toque curto na seta: passo preciso.
- * - Segurar a seta: movimento contínuo com aceleração suave.
- * - Nas bordas da tela: rola a página automaticamente.
- * - No topo (scrollY == 0 e y == 0), apertar UP novamente abre a barra de URL.
+ * Cursor de mouse virtual a 60fps para controle remoto de TV.
+ * Aponta para targetView (tela cheia do player web) ou web (navegação normal).
  */
 class CursorView(ctx: Context) : View(ctx) {
     companion object {
@@ -26,6 +23,7 @@ class CursorView(ctx: Context) : View(ctx) {
     }
 
     var web: WebView? = null
+    var targetView: View? = null
     var onTopEdge: (() -> Unit)? = null
 
     private val density = resources.displayMetrics.density
@@ -58,6 +56,8 @@ class CursorView(ctx: Context) : View(ctx) {
     }
 
     private fun dp(v: Float) = v * density
+
+    private fun activeTarget(): View? = targetView ?: web
 
     private fun buildArrowPath() {
         val s = density
@@ -106,8 +106,7 @@ class CursorView(ctx: Context) : View(ctx) {
             invalidate()
         }
 
-        // Já encostado no topo com scroll zerado: novo toque em UP abre a barra
-        if (dir == UP && cy <= dp(4f) && (web?.scrollY ?: 0) <= 0) {
+        if (dir == UP && cy <= dp(4f) && targetView == null && (web?.scrollY ?: 0) <= 0) {
             stopAll()
             onTopEdge?.invoke()
             return
@@ -125,7 +124,7 @@ class CursorView(ctx: Context) : View(ctx) {
             val now = SystemClock.uptimeMillis()
             holdStartMs = now
             lastFrameMs = now
-            step(dir, dp(7f)) // resposta instantânea para cliques curtos
+            step(dir, dp(7f))
         }
 
         if (!running) {
@@ -165,7 +164,6 @@ class CursorView(ctx: Context) : View(ctx) {
             lastFrameMs = now
 
             val heldSec = ((now - holdStartMs) / 1000f).coerceAtLeast(0f)
-            // Começa suave (~240 dp/s) e acelera progressivamente até ~1150 dp/s
             val t = ((heldSec - 0.12f) / 0.75f).coerceIn(0f, 1f)
             val speedDp = 240f + t * t * 910f
             val dist = dp(speedDp) * dt
@@ -194,12 +192,11 @@ class CursorView(ctx: Context) : View(ctx) {
     private fun moveBy(dx: Float, dy: Float) {
         if (width <= 0 || height <= 0) return
         val edge = dp(36f)
-        val w = web
+        val w = if (targetView == null) web else null
 
         val nx = (cx + dx).coerceIn(0f, (width - 1).toFloat())
         val ny = (cy + dy).coerceIn(0f, (height - 1).toFloat())
 
-        // Auto-scroll suave quando o cursor empurra as bordas
         if (w != null) {
             var sx = 0
             var sy = 0
@@ -219,10 +216,10 @@ class CursorView(ctx: Context) : View(ctx) {
     }
 
     private fun dispatchHover() {
-        val w = web ?: return
+        val target = activeTarget() ?: return
         val now = SystemClock.uptimeMillis()
         val hover = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, cx, cy, 0)
-        runCatching { w.dispatchGenericMotionEvent(hover) }
+        runCatching { target.dispatchGenericMotionEvent(hover) }
         hover.recycle()
     }
 
@@ -231,12 +228,12 @@ class CursorView(ctx: Context) : View(ctx) {
             cursorVisible = true
             invalidate()
         }
-        val w = web ?: return
+        val target = activeTarget() ?: return
         val now = SystemClock.uptimeMillis()
         val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0)
         val up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, cx, cy, 0)
-        w.dispatchTouchEvent(down)
-        w.dispatchTouchEvent(up)
+        target.dispatchTouchEvent(down)
+        target.dispatchTouchEvent(up)
         down.recycle()
         up.recycle()
     }
