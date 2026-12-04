@@ -263,7 +263,7 @@ class MainActivity : Activity() {
     private var pseudoVideo = false
     private var lastBack = 0L
     private var activeMenuTab = 0
-    private var topBarCooldownUntil = 0L
+    private var barDpadActive = false
 
     @Volatile private var currentUrl = ""
     @Volatile private var currentIconData = ""
@@ -590,15 +590,11 @@ class MainActivity : Activity() {
         browserColumn.addView(wv, LinearLayout.LayoutParams(-1, 0, 1f))
 
         cursor.web = wv
-        cursor.onTopEdge = {
-            if (video == null &&
-                !pseudoVideo &&
-                menuPanel.visibility != View.VISIBLE &&
-                topBar.visibility == View.VISIBLE &&
-                !topBar.hasFocus() &&
-                System.currentTimeMillis() >= topBarCooldownUntil
-            ) {
-                focusUrlInput(openKeyboard = false)
+        cursor.topBar = topBar
+        cursor.onTopEdge = null
+        cursor.onBeforeWebClick = {
+            if (barDpadActive || input.hasFocus() || topBar.hasFocus()) {
+                leaveTopBarFocus()
             }
         }
 
@@ -610,6 +606,7 @@ class MainActivity : Activity() {
         root.addView(menuPanel, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
+        wv.requestFocus()
         wv.loadUrl(HOME_URL)
         Adblock.start(this)
     }
@@ -911,6 +908,7 @@ class MainActivity : Activity() {
     /** Mantém o cursor ativo por cima do player do site quando não for possível usar o player nativo. */
     private fun enterWebFullscreenCursor(target: View) {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        leaveTopBarFocus()
         topBar.visibility = View.GONE
         menuPanel.visibility = View.GONE
         cursor.targetView = target
@@ -921,7 +919,7 @@ class MainActivity : Activity() {
 
     private fun leaveWebFullscreenCursor() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        cursor.targetView = wv
+        cursor.targetView = null
         cursor.visibility = View.VISIBLE
         cursor.bringToFront()
         updateTopBar()
@@ -1000,9 +998,15 @@ class MainActivity : Activity() {
                     radiusDp = 20,
                     strokeDp = if (has) 2 else 1
                 )
-                if (has) selectAll()
+                if (has) {
+                    barDpadActive = true
+                    selectAll()
+                }
             }
             setOnClickListener {
+                barDpadActive = true
+                requestFocus()
+                selectAll()
                 val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
                 imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
             }
@@ -1298,6 +1302,7 @@ class MainActivity : Activity() {
 
     private fun showMenu(tab: Int) {
         cursor.stopAll()
+        leaveTopBarFocus()
         activeMenuTab = tab
         menuPanel.visibility = View.VISIBLE
         menuPanel.bringToFront()
@@ -1332,6 +1337,10 @@ class MainActivity : Activity() {
         }
 
         topBar.visibility = View.VISIBLE
+        if (!barDpadActive && !input.hasFocus()) {
+            wv.requestFocus()
+        }
+
         val isHttps = u.startsWith("https://", true)
         lockIcon.text = if (isHttps) "🔒" else "⚠"
         lockIcon.setTextColor(if (isHttps) 0xFF3DDC84.toInt() else 0xFFF59E0B.toInt())
@@ -1430,6 +1439,7 @@ class MainActivity : Activity() {
     private fun focusUrlInput(openKeyboard: Boolean) {
         cursor.stopAll()
         if (topBar.visibility != View.VISIBLE) return
+        barDpadActive = true
         input.requestFocus()
         input.selectAll()
         if (openKeyboard) {
@@ -1439,12 +1449,12 @@ class MainActivity : Activity() {
     }
 
     private fun leaveTopBarFocus() {
+        barDpadActive = false
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(input.windowToken, 0)
         input.clearFocus()
         topBar.clearFocus()
         wv.requestFocus()
-        topBarCooldownUntil = System.currentTimeMillis() + 650L
         if (!currentUrl.startsWith("file:") && currentUrl.isNotBlank()) {
             input.setText(currentUrl)
         }
@@ -1480,7 +1490,7 @@ class MainActivity : Activity() {
             return super.dispatchKeyEvent(event)
         }
 
-        if (topBar.visibility == View.VISIBLE && topBar.hasFocus()) {
+        if (topBar.visibility == View.VISIBLE && (barDpadActive || input.hasFocus())) {
             if (down) {
                 when (code) {
                     KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_DPAD_DOWN -> {

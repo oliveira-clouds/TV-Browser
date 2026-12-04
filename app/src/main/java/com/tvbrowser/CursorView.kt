@@ -12,7 +12,7 @@ import android.webkit.WebView
 
 /**
  * Cursor de mouse virtual a 60fps para controle remoto de TV.
- * Aponta para targetView (tela cheia do player web) ou web (navegação normal).
+ * Converte coordenadas de tela para a View alvo (barra do topo, WebView ou player em tela cheia).
  */
 class CursorView(ctx: Context) : View(ctx) {
     companion object {
@@ -23,8 +23,10 @@ class CursorView(ctx: Context) : View(ctx) {
     }
 
     var web: WebView? = null
+    var topBar: View? = null
     var targetView: View? = null
     var onTopEdge: (() -> Unit)? = null
+    var onBeforeWebClick: (() -> Unit)? = null
 
     private val density = resources.displayMetrics.density
     private var cx = 0f
@@ -38,6 +40,9 @@ class CursorView(ctx: Context) : View(ctx) {
     private var holdStartMs = 0L
     private var lastFrameMs = 0L
     private var running = false
+
+    private val myLoc = IntArray(2)
+    private val targetLoc = IntArray(2)
 
     private val arrow = Path()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -77,8 +82,8 @@ class CursorView(ctx: Context) : View(ctx) {
             cx = w / 2f
             cy = h / 2f
         } else if (w > 0 && h > 0) {
-            cx = cx.coerceIn(0f, w.toFloat())
-            cy = cy.coerceIn(0f, h.toFloat())
+            cx = cx.coerceIn(0f, (w - 1).toFloat())
+            cy = cy.coerceIn(0f, (h - 1).toFloat())
         }
     }
 
@@ -107,9 +112,11 @@ class CursorView(ctx: Context) : View(ctx) {
         }
 
         if (dir == UP && cy <= dp(4f) && targetView == null && (web?.scrollY ?: 0) <= 0) {
-            stopAll()
-            onTopEdge?.invoke()
-            return
+            onTopEdge?.let { cb ->
+                stopAll()
+                cb.invoke()
+                return
+            }
         }
 
         val wasHeld = anyHeld()
@@ -197,11 +204,15 @@ class CursorView(ctx: Context) : View(ctx) {
         val nx = (cx + dx).coerceIn(0f, (width - 1).toFloat())
         val ny = (cy + dy).coerceIn(0f, (height - 1).toFloat())
 
-        if (w != null) {
+        if (w != null && w.visibility == VISIBLE) {
+            getLocationOnScreen(myLoc)
+            w.getLocationOnScreen(targetLoc)
+            val webTop = (targetLoc[1] - myLoc[1]).toFloat().coerceAtLeast(0f)
+
             var sx = 0
             var sy = 0
             if (dy > 0 && ny >= height - edge) sy = dy.toInt().coerceAtLeast(dp(4f).toInt())
-            else if (dy < 0 && ny <= edge && w.scrollY > 0) sy = dy.toInt().coerceAtMost(-dp(4f).toInt())
+            else if (dy < 0 && ny >= webTop && ny <= webTop + edge && w.scrollY > 0) sy = dy.toInt().coerceAtMost(-dp(4f).toInt())
             if (dx > 0 && nx >= width - edge) sx = dx.toInt().coerceAtLeast(dp(4f).toInt())
             else if (dx < 0 && nx <= edge && w.scrollX > 0) sx = dx.toInt().coerceAtMost(-dp(4f).toInt())
             if (sx != 0 || sy != 0) w.scrollBy(sx, sy)
@@ -215,10 +226,33 @@ class CursorView(ctx: Context) : View(ctx) {
         }
     }
 
+    private fun localCoordsFor(target: View): Pair<Float, Float>? {
+        if (target.visibility != VISIBLE || target.width <= 0 || target.height <= 0) return null
+        getLocationOnScreen(myLoc)
+        target.getLocationOnScreen(targetLoc)
+        val lx = cx + myLoc[0] - targetLoc[0]
+        val ly = cy + myLoc[1] - targetLoc[1]
+        if (lx < 0f || ly < 0f || lx >= target.width || ly >= target.height) return null
+        return lx to ly
+    }
+
     private fun dispatchHover() {
+        val bar = if (targetView == null) topBar else null
+        if (bar != null) {
+            val barPos = localCoordsFor(bar)
+            if (barPos != null) {
+                val now = SystemClock.uptimeMillis()
+                val hover = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, barPos.first, barPos.second, 0)
+                runCatching { bar.dispatchGenericMotionEvent(hover) }
+                hover.recycle()
+                return
+            }
+        }
+
         val target = activeTarget() ?: return
+        val pos = localCoordsFor(target) ?: return
         val now = SystemClock.uptimeMillis()
-        val hover = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, cx, cy, 0)
+        val hover = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, pos.first, pos.second, 0)
         runCatching { target.dispatchGenericMotionEvent(hover) }
         hover.recycle()
     }
@@ -228,10 +262,29 @@ class CursorView(ctx: Context) : View(ctx) {
             cursorVisible = true
             invalidate()
         }
+
+        val bar = if (targetView == null) topBar else null
+        if (bar != null) {
+            val barPos = localCoordsFor(bar)
+            if (barPos != null) {
+                val now = SystemClock.uptimeMillis()
+                val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, barPos.first, barPos.second, 0)
+                val up = MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, barPos.first, barPos.second, 0)
+                bar.dispatchTouchEvent(down)
+                bar.dispatchTouchEvent(up)
+                down.recycle()
+                up.recycle()
+                return
+            }
+        }
+
+        if (targetView == null) onBeforeWebClick?.invoke()
+
         val target = activeTarget() ?: return
+        val pos = localCoordsFor(target) ?: return
         val now = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0)
-        val up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, cx, cy, 0)
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, pos.first, pos.second, 0)
+        val up = MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, pos.first, pos.second, 0)
         target.dispatchTouchEvent(down)
         target.dispatchTouchEvent(up)
         down.recycle()
