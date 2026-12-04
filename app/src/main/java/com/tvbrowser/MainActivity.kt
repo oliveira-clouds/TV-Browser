@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -21,6 +23,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -240,10 +243,18 @@ private object Favorites {
     private fun norm(u: String) = u.trim().trimEnd('/')
 }
 
+private class TvWebView(ctx: Context) : WebView(ctx) {
+    @Volatile var suppressSystemIme = false
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        return if (suppressSystemIme) null else super.onCreateInputConnection(outAttrs)
+    }
+}
+
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var browserColumn: LinearLayout
-    private lateinit var wv: WebView
+    private lateinit var wv: TvWebView
     private lateinit var cursor: CursorView
     private lateinit var topBar: LinearLayout
     private lateinit var btnBack: Button
@@ -252,6 +263,7 @@ class MainActivity : Activity() {
     private lateinit var lockIcon: TextView
     private lateinit var input: EditText
     private lateinit var favBtn: Button
+    private lateinit var tvKeyboard: TvKeyboardView
     private lateinit var menuPanel: FrameLayout
     private lateinit var menuList: LinearLayout
     private lateinit var tabHistBtn: Button
@@ -264,6 +276,9 @@ class MainActivity : Activity() {
     private var lastBack = 0L
     private var activeMenuTab = 0
     private var barDpadActive = false
+    private var isTvHardware = false
+    private var lastInteractionWasDpad = false
+    private var kbTargetWeb = false
 
     @Volatile private var currentUrl = ""
     @Volatile private var currentIconData = ""
@@ -435,15 +450,19 @@ class MainActivity : Activity() {
         window.statusBarColor = 0xFF060D1C.toInt()
         window.navigationBarColor = 0xFF060D1C.toInt()
 
+        isTvHardware = detectTvDevice()
+        lastInteractionWasDpad = isTvHardware
+
         adblockEnabled = BrowserPrefs.isAdblockEnabled(this)
         nativePlayerEnabled = BrowserPrefs.isNativePlayerEnabled(this)
         desktopMode = BrowserPrefs.isDesktopMode(this)
 
         root = FrameLayout(this).apply { setBackgroundColor(0xFF060D1C.toInt()) }
         browserColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        wv = WebView(this).apply {
+        wv = TvWebView(this).apply {
             isFocusable = true
             isFocusableInTouchMode = true
+            suppressSystemIme = isTvHardware
         }
         cursor = CursorView(this)
 
@@ -498,6 +517,7 @@ class MainActivity : Activity() {
                 favicon?.let { cacheFaviconBitmap(it) }
                 resetPageStreams()
                 if (pseudoVideo) exitPseudoVideo()
+                hideTvKeyboard()
                 updateTopBar()
                 if (adblockEnabled) applyCosmetics(url)
             }
@@ -570,6 +590,7 @@ class MainActivity : Activity() {
 
                 pseudoVideo = false
                 video = view; exitVideo = cb
+                hideTvKeyboard()
                 browserColumn.visibility = View.GONE
                 root.addView(view, 0, FrameLayout.LayoutParams(-1, -1))
                 enterWebFullscreenCursor(view)
@@ -593,22 +614,197 @@ class MainActivity : Activity() {
         cursor.topBar = topBar
         cursor.onTopEdge = null
         cursor.onBeforeWebClick = {
+            if (tvKeyboard.visibility == View.VISIBLE) hideTvKeyboard()
             if (barDpadActive || input.hasFocus() || topBar.hasFocus()) {
                 leaveTopBarFocus()
             }
         }
+        cursor.onAfterWebClick = {
+            if (shouldUseTvKeyboard()) {
+                handler.postDelayed({ checkAndOpenTvKeyboardForWeb() }, 120L)
+            }
+        }
+
+        tvKeyboard = buildTvKeyboard()
+        tvKeyboard.visibility = View.GONE
 
         menuPanel = buildMenuPanel()
         menuPanel.visibility = View.GONE
 
         root.addView(browserColumn, FrameLayout.LayoutParams(-1, -1))
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
+
+        val kbWidth = dp(430).coerceAtMost((resources.displayMetrics.widthPixels * 0.62f).toInt())
+        root.addView(tvKeyboard, FrameLayout.LayoutParams(kbWidth, -2).apply {
+            gravity = Gravity.BOTTOM or Gravity.END
+            setMargins(dp(12), dp(12), dp(18), dp(18))
+        })
         root.addView(menuPanel, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
         wv.requestFocus()
         wv.loadUrl(HOME_URL)
         Adblock.start(this)
+    }
+
+    private fun detectTvDevice(): Boolean {
+        val uiTv = (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
+            Configuration.UI_MODE_TYPE_TELEVISION
+        val pm = packageManager
+        return uiTv ||
+            pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    }
+
+    private fun shouldUseTvKeyboard(): Boolean = isTvHardware || lastInteractionWasDpad
+
+    private fun updateImeSuppression() {
+        wv.suppressSystemIme = shouldUseTvKeyboard()
+    }
+
+    private fun buildTvKeyboard(): TvKeyboardView = TvKeyboardView(this).apply {
+        onChar = { text ->
+            if (kbTargetWeb) sendWebInsert(text)
+            else editInputText { ed, start, end ->
+                ed.replace(start, end, text)
+                input.setSelection((start + text.length).coerceAtMost(ed.length))
+            }
+        }
+        onBackspace = {
+            if (kbTargetWeb) sendWebBackspace()
+            else editInputText { ed, start, end ->
+                if (start != end) {
+                    ed.delete(start, end)
+                    input.setSelection(start.coerceAtMost(ed.length))
+                } else if (start > 0) {
+                    ed.delete(start - 1, start)
+                    input.setSelection((start - 1).coerceAtMost(ed.length))
+                }
+            }
+        }
+        onMoveCursor = { delta ->
+            if (kbTargetWeb) sendWebMoveCursor(delta)
+            else {
+                val len = input.text?.length ?: 0
+                val cur = input.selectionEnd.coerceIn(0, len)
+                input.setSelection((cur + delta).coerceIn(0, len))
+            }
+        }
+        onSubmit = {
+            if (kbTargetWeb) {
+                hideTvKeyboard()
+                sendWebSubmit()
+            } else {
+                val query = input.text.toString()
+                hideTvKeyboard()
+                go(query)
+            }
+        }
+        onClose = {
+            hideTvKeyboard()
+            if (!kbTargetWeb) leaveTopBarFocus()
+        }
+    }
+
+    private inline fun editInputText(block: (android.text.Editable, Int, Int) -> Unit) {
+        val ed = input.text ?: return
+        val s = input.selectionStart.coerceIn(0, ed.length)
+        val e = input.selectionEnd.coerceIn(0, ed.length)
+        val start = minOf(s, e)
+        val end = maxOf(s, e)
+        block(ed, start, end)
+    }
+
+    private fun showTvKeyboard(forWeb: Boolean) {
+        cursor.stopAll()
+        kbTargetWeb = forWeb
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(window.decorView.windowToken, 0)
+        tvKeyboard.visibility = View.VISIBLE
+        tvKeyboard.bringToFront()
+        tvKeyboard.resetAndFocus()
+    }
+
+    private fun hideTvKeyboard() {
+        if (!::tvKeyboard.isInitialized || tvKeyboard.visibility != View.VISIBLE) return
+        tvKeyboard.clearFocus()
+        tvKeyboard.visibility = View.GONE
+        if (!kbTargetWeb && topBar.visibility == View.VISIBLE && barDpadActive) {
+            input.requestFocus()
+        } else {
+            wv.requestFocus()
+        }
+    }
+
+    private fun checkAndOpenTvKeyboardForWeb() {
+        if (!shouldUseTvKeyboard() || video != null || pseudoVideo || menuPanel.visibility == View.VISIBLE) return
+        wv.evaluateJavascript(
+            "(function(){var a=document.activeElement;if(!a)return '';" +
+                "var t=(a.tagName||'').toUpperCase();" +
+                "if(t==='TEXTAREA'||a.isContentEditable)return '1';" +
+                "if(t==='INPUT'){var tp=(a.type||'text').toLowerCase();" +
+                "if(['button','submit','reset','checkbox','radio','file','image','range','color','hidden'].indexOf(tp)<0)return '1';}" +
+                "return ''})()"
+        ) { res ->
+            val raw = res?.let {
+                try { org.json.JSONTokener(it).nextValue() as? String } catch (_: Throwable) { null }
+            }.orEmpty()
+            if (raw == "1") {
+                showTvKeyboard(forWeb = true)
+            }
+        }
+    }
+
+    private fun sendWebInsert(txt: String) {
+        val q = JSONObject.quote(txt)
+        wv.evaluateJavascript(
+            "(function(){var a=document.activeElement;if(!a)return;" +
+                "if(a.isContentEditable){document.execCommand('insertText',false,$q);return;}" +
+                "var s=typeof a.selectionStart==='number'?a.selectionStart:(a.value||'').length;" +
+                "var e=typeof a.selectionEnd==='number'?a.selectionEnd:s;" +
+                "var v=a.value||'';var nv=v.slice(0,s)+$q+v.slice(e);" +
+                "var p=a.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;" +
+                "var d=Object.getOwnPropertyDescriptor(p,'value');" +
+                "if(d&&d.set)d.set.call(a,nv);else a.value=nv;" +
+                "var np=s+$q.length;try{a.setSelectionRange(np,np)}catch(ex){}" +
+                "a.dispatchEvent(new Event('input',{bubbles:true}));})()", null
+        )
+    }
+
+    private fun sendWebBackspace() {
+        wv.evaluateJavascript(
+            "(function(){var a=document.activeElement;if(!a)return;" +
+                "if(a.isContentEditable){document.execCommand('delete',false,null);return;}" +
+                "var v=a.value||'';var s=typeof a.selectionStart==='number'?a.selectionStart:v.length;" +
+                "var e=typeof a.selectionEnd==='number'?a.selectionEnd:s;" +
+                "var nv=v,np=s;if(s!==e){nv=v.slice(0,s)+v.slice(e);np=s}else if(s>0){nv=v.slice(0,s-1)+v.slice(s);np=s-1}" +
+                "var p=a.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;" +
+                "var d=Object.getOwnPropertyDescriptor(p,'value');" +
+                "if(d&&d.set)d.set.call(a,nv);else a.value=nv;" +
+                "try{a.setSelectionRange(np,np)}catch(ex){}" +
+                "a.dispatchEvent(new Event('input',{bubbles:true}));})()", null
+        )
+    }
+
+    private fun sendWebMoveCursor(delta: Int) {
+        wv.evaluateJavascript(
+            "(function(){var a=document.activeElement;if(!a||typeof a.selectionEnd!=='number')return;" +
+                "var l=(a.value||'').length;var p=Math.max(0,Math.min(l,a.selectionEnd+($delta)));" +
+                "try{a.setSelectionRange(p,p)}catch(ex){}})()", null
+        )
+    }
+
+    private fun sendWebSubmit() {
+        wv.evaluateJavascript(
+            "(function(){var a=document.activeElement;if(!a)return;" +
+                "var o={key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true};" +
+                "a.dispatchEvent(new KeyboardEvent('keydown',o));" +
+                "a.dispatchEvent(new KeyboardEvent('keypress',o));" +
+                "a.dispatchEvent(new KeyboardEvent('keyup',o));" +
+                "if(a.form){if(a.form.requestSubmit)a.form.requestSubmit();else{" +
+                "var ev=new Event('submit',{bubbles:true,cancelable:true});" +
+                "if(a.form.dispatchEvent(ev))a.form.submit();}}})()", null
+        )
     }
 
     private fun activeFavicon(): String = currentIconData.ifBlank { currentIconUrl }
@@ -908,6 +1104,7 @@ class MainActivity : Activity() {
     /** Mantém o cursor ativo por cima do player do site quando não for possível usar o player nativo. */
     private fun enterWebFullscreenCursor(target: View) {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideTvKeyboard()
         leaveTopBarFocus()
         topBar.visibility = View.GONE
         menuPanel.visibility = View.GONE
@@ -1007,8 +1204,12 @@ class MainActivity : Activity() {
                 barDpadActive = true
                 requestFocus()
                 selectAll()
-                val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                if (shouldUseTvKeyboard()) {
+                    showTvKeyboard(forWeb = false)
+                } else {
+                    val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                }
             }
             setOnEditorActionListener { _, action, ev ->
                 if (action == EditorInfo.IME_ACTION_GO || action == EditorInfo.IME_ACTION_DONE ||
@@ -1302,6 +1503,7 @@ class MainActivity : Activity() {
 
     private fun showMenu(tab: Int) {
         cursor.stopAll()
+        hideTvKeyboard()
         leaveTopBarFocus()
         activeMenuTab = tab
         menuPanel.visibility = View.VISIBLE
@@ -1337,7 +1539,7 @@ class MainActivity : Activity() {
         }
 
         topBar.visibility = View.VISIBLE
-        if (!barDpadActive && !input.hasFocus()) {
+        if (!barDpadActive && !input.hasFocus() && tvKeyboard.visibility != View.VISIBLE) {
             wv.requestFocus()
         }
 
@@ -1432,6 +1634,7 @@ class MainActivity : Activity() {
         val url = if (t.contains('.') && !t.contains(' '))
             (if (t.startsWith("http://") || t.startsWith("https://")) t else "https://$t")
         else "https://www.google.com/search?q=${Uri.encode(t)}"
+        hideTvKeyboard()
         leaveTopBarFocus()
         wv.loadUrl(url)
     }
@@ -1443,8 +1646,12 @@ class MainActivity : Activity() {
         input.requestFocus()
         input.selectAll()
         if (openKeyboard) {
-            val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-            input.post { imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT) }
+            if (shouldUseTvKeyboard()) {
+                showTvKeyboard(forWeb = false)
+            } else {
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                input.post { imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT) }
+            }
         }
     }
 
@@ -1471,7 +1678,21 @@ class MainActivity : Activity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (ev.actionMasked == MotionEvent.ACTION_UP) {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (!isTvHardware) {
+                lastInteractionWasDpad = false
+                updateImeSuppression()
+            }
+            if (tvKeyboard.visibility == View.VISIBLE) {
+                val loc = IntArray(2)
+                tvKeyboard.getLocationOnScreen(loc)
+                val inKb = ev.rawX >= loc[0] && ev.rawX <= loc[0] + tvKeyboard.width &&
+                    ev.rawY >= loc[1] && ev.rawY <= loc[1] + tvKeyboard.height
+                if (!inKb) {
+                    hideTvKeyboard()
+                }
+            }
+        } else if (ev.actionMasked == MotionEvent.ACTION_UP) {
             lastUserActionAt = System.currentTimeMillis()
         }
         return super.dispatchTouchEvent(ev)
@@ -1482,10 +1703,35 @@ class MainActivity : Activity() {
         val down = event.action == KeyEvent.ACTION_DOWN
         val up = event.action == KeyEvent.ACTION_UP
 
+        if (down && (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN ||
+                code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_MENU)
+        ) {
+            lastInteractionWasDpad = true
+            updateImeSuppression()
+        }
+
         if (menuPanel.visibility == View.VISIBLE) {
             if (down && (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_MENU)) {
                 hideMenu()
                 return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+
+        if (tvKeyboard.visibility == View.VISIBLE) {
+            if (down) {
+                when (code) {
+                    KeyEvent.KEYCODE_BACK -> {
+                        hideTvKeyboard()
+                        if (!kbTargetWeb) leaveTopBarFocus()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DEL -> {
+                        tvKeyboard.onBackspace?.invoke()
+                        return true
+                    }
+                }
             }
             return super.dispatchKeyEvent(event)
         }
@@ -1504,8 +1750,12 @@ class MainActivity : Activity() {
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER -> {
                         if (input.hasFocus()) {
-                            val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-                            imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+                            if (shouldUseTvKeyboard()) {
+                                showTvKeyboard(forWeb = false)
+                            } else {
+                                val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                                imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+                            }
                             return true
                         }
                     }

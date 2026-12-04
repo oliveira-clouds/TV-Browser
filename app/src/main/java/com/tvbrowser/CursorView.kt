@@ -27,6 +27,7 @@ class CursorView(ctx: Context) : View(ctx) {
     var targetView: View? = null
     var onTopEdge: (() -> Unit)? = null
     var onBeforeWebClick: (() -> Unit)? = null
+    var onAfterWebClick: (() -> Unit)? = null
 
     private val density = resources.displayMetrics.density
     private var cx = 0f
@@ -289,5 +290,7 @@ class CursorView(ctx: Context) : View(ctx) {
         target.dispatchTouchEvent(up)
         down.recycle()
         up.recycle()
+
+        if (targetView == null) onAfterWebClick?.invoke()
     }
 }
