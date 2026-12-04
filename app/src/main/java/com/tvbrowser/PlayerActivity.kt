@@ -131,7 +131,7 @@ class PlayerActivity : FragmentActivity() {
     }
 
     private fun buildSkipIntroButton(): Button = Button(this).apply {
-        text = "Pular Abertura  +01:20"
+        text = "Pular Abertura"
         textSize = 14f
         isAllCaps = false
         setTextColor(Color.WHITE)

@@ -6,58 +6,177 @@
 <title>TV Browser</title>
 <style>
   *,*::before,*::after{box-sizing:border-box}
-  html,body{min-height:100%;margin:0}
+  html,body{height:100%;margin:0}
   body{
-    background:radial-gradient(circle at 50% -10%,#1D2D50 0%,#0E1526 52%,#080D18 100%);
-    color:#F8FAFC;
+    background:#050B18;
+    color:#F1F5F9;
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
-    padding:28px 18px 40px;
+    overflow-x:hidden;
     -webkit-tap-highlight-color:transparent;
   }
-  .wrap{max-width:1040px;margin:0 auto}
 
+  .bg-horizon{
+    position:fixed;
+    inset:0;
+    z-index:0;
+    pointer-events:none;
+    background:
+      radial-gradient(ellipse 80% 55% at 72% -8%,rgba(56,189,248,.34) 0%,rgba(29,78,216,.24) 38%,rgba(6,13,28,0) 74%),
+      radial-gradient(circle at 22% 95%,rgba(14,165,233,.12) 0%,rgba(5,11,24,0) 55%),
+      linear-gradient(160deg,#081329 0%,#050B18 65%,#040812 100%);
+  }
+  .bg-arc{
+    position:fixed;
+    top:-22vw;
+    right:-12vw;
+    width:95vw;
+    height:52vw;
+    border-radius:50%;
+    border-bottom:2px solid rgba(125,211,252,.22);
+    box-shadow:0 18px 80px rgba(14,165,233,.28);
+    pointer-events:none;
+    z-index:0;
+  }
+
+  .shell{
+    position:relative;
+    z-index:1;
+    min-height:100vh;
+    display:flex;
+  }
+
+  /* Sidebar TV / Desktop */
+  .sidebar{
+    width:244px;
+    flex-shrink:0;
+    background:rgba(7,14,30,.72);
+    border-right:1px solid rgba(255,255,255,.08);
+    padding:26px 16px;
+    display:flex;
+    flex-direction:column;
+    gap:22px;
+  }
   .brand{
     display:flex;
     align-items:center;
-    justify-content:center;
-    gap:12px;
-    margin-bottom:24px;
+    gap:11px;
+    padding:4px 8px;
   }
-  .logo{
-    width:42px;height:42px;
-    border-radius:12px;
-    background:linear-gradient(135deg,#3DDC84 0%,#10B981 100%);
-    display:flex;align-items:center;justify-content:center;
-    box-shadow:0 8px 22px rgba(61,220,132,.25);
-    flex-shrink:0;
-  }
-  .brand h1{
-    margin:0;
-    font-size:28px;
+  .brand-name{
+    font-size:21px;
     font-weight:700;
-    letter-spacing:-.4px;
+    letter-spacing:-.3px;
+    white-space:nowrap;
+  }
+  .brand-name span{color:#38BDF8;font-weight:600}
+
+  .nav{
+    display:flex;
+    flex-direction:column;
+    gap:6px;
+  }
+  .nav-btn{
+    display:flex;
+    align-items:center;
+    gap:12px;
+    width:100%;
+    min-height:44px;
+    padding:10px 14px;
+    border:1px solid transparent;
+    border-radius:12px;
+    background:transparent;
+    color:#CBD5E1;
+    font-size:15px;
+    font-weight:500;
+    text-align:left;
+    cursor:pointer;
+    white-space:nowrap;
+    transition:transform .14s ease,background .14s ease,border-color .14s ease,box-shadow .14s ease;
+  }
+  .nav-btn svg{width:19px;height:19px;flex-shrink:0;opacity:.85}
+  .nav-btn:hover,.nav-btn:focus{
+    outline:0;
+    color:#fff;
+    background:rgba(30,58,108,.45);
+    border-color:#22D3EE;
+    box-shadow:0 0 18px rgba(34,211,238,.22);
+  }
+  .nav-btn.active{
+    color:#fff;
+    font-weight:600;
+    background:linear-gradient(90deg,#1D6FE8 0%,#0EA5E9 100%);
+    border-color:rgba(125,211,252,.55);
+    box-shadow:0 6px 20px rgba(14,165,233,.35);
+  }
+  .nav-btn.active svg{opacity:1}
+
+  /* Main Area */
+  .main{
+    flex:1;
+    min-width:0;
+    padding:22px 32px 40px;
+    display:flex;
+    flex-direction:column;
+    gap:24px;
   }
 
-  .search-bar{
+  .status-bar{
     display:flex;
-    flex-wrap:wrap;
-    gap:10px;
-    max-width:840px;
-    margin:0 auto 28px;
+    align-items:center;
+    justify-content:flex-end;
+    gap:14px;
   }
-  .search-form{
-    flex:1 1 240px;
-    display:flex;
-    background:#16223C;
+  .net-ind{
+    display:inline-flex;
+    align-items:center;
+    gap:6px;
+    color:#94A3B8;
+    font-size:13px;
+  }
+  .clock{
+    font-size:16px;
+    font-weight:600;
+    color:#E2E8F0;
+    font-variant-numeric:tabular-nums;
+  }
+  .gear-btn{
+    width:40px;height:40px;
+    border-radius:12px;
     border:1px solid rgba(255,255,255,.10);
-    border-radius:14px;
-    padding:4px;
+    background:rgba(15,27,54,.72);
+    color:#E2E8F0;
+    display:flex;align-items:center;justify-content:center;
+    cursor:pointer;
+  }
+  .gear-btn:hover,.gear-btn:focus{
+    outline:0;border-color:#22D3EE;background:#182D57;color:#fff;
+  }
+
+  /* Search / URL Bar */
+  .search-wrap{
+    display:flex;
+    align-items:center;
+    gap:12px;
+    max-width:920px;
+    width:100%;
+  }
+  .search-box{
+    flex:1;
+    display:flex;
+    align-items:center;
+    gap:12px;
+    background:rgba(13,25,51,.78);
+    border:1.5px solid rgba(148,163,184,.24);
+    border-radius:999px;
+    padding:4px 18px;
+    min-height:50px;
     transition:border-color .15s ease,box-shadow .15s ease;
   }
-  .search-form:focus-within{
-    border-color:#3DDC84;
-    box-shadow:0 0 0 3px rgba(61,220,132,.18);
+  .search-box:focus-within{
+    border-color:#22D3EE;
+    box-shadow:0 0 22px rgba(34,211,238,.25);
   }
+  .search-box svg{width:20px;height:20px;color:#94A3B8;flex-shrink:0}
   #q{
     flex:1;
     min-width:0;
@@ -65,250 +184,757 @@
     border:0;
     outline:0;
     color:#fff;
-    font-size:17px;
-    padding:11px 14px;
+    font-size:16px;
+    padding:10px 0;
   }
-  #q::placeholder{color:#8B98B1}
-  .go-btn{
-    border:0;
-    border-radius:10px;
-    background:#263861;
+  #q::placeholder{color:#8E9DB7}
+  .go-circle{
+    width:48px;height:48px;
+    border-radius:50%;
+    border:1.5px solid rgba(56,189,248,.45);
+    background:linear-gradient(135deg,#133368 0%,#0E254B 100%);
     color:#fff;
-    font-size:15px;
-    font-weight:600;
-    padding:0 16px;
+    display:flex;align-items:center;justify-content:center;
     cursor:pointer;
+    flex-shrink:0;
+    transition:transform .14s ease,border-color .14s ease,box-shadow .14s ease;
   }
-  .go-btn:hover,.go-btn:focus{background:#334A7D;outline:0}
-  .actions{
-    display:flex;
-    gap:10px;
-    flex:0 0 auto;
-  }
-  #urlBtn,#menuBtn{
-    border:0;
-    border-radius:14px;
-    font-size:15px;
-    font-weight:700;
-    padding:13px 18px;
-    cursor:pointer;
-    transition:transform .12s ease,filter .12s ease;
-  }
-  #urlBtn{
-    background:linear-gradient(135deg,#3DDC84 0%,#22C55E 100%);
-    color:#07130D;
-    box-shadow:0 6px 18px rgba(61,220,132,.22);
-  }
-  #menuBtn{
-    background:#1E2A45;
-    color:#F8FAFC;
-    border:1px solid rgba(255,255,255,.14);
-  }
-  #urlBtn:hover,#urlBtn:focus,#menuBtn:hover,#menuBtn:focus{
-    filter:brightness(1.08);transform:translateY(-1px);outline:0;border-color:#3DDC84;
+  .go-circle:hover,.go-circle:focus{
+    outline:0;
+    border-color:#22D3EE;
+    background:linear-gradient(135deg,#0EA5E9,#0284C7);
+    box-shadow:0 0 20px rgba(34,211,238,.35);
+    transform:scale(1.04);
   }
 
-  .sec-title{
-    font-size:13px;
-    font-weight:600;
-    text-transform:uppercase;
-    letter-spacing:.08em;
-    color:#8B98B1;
-    margin:0 0 12px 4px;
-  }
-
-  .grid{
-    display:grid;
-    grid-template-columns:repeat(2,minmax(0,1fr));
-    gap:12px;
-  }
-  .card{
-    position:relative;
-    background:#152038;
-    border:1px solid rgba(255,255,255,.08);
-    border-radius:16px;
-    transition:transform .14s ease,border-color .14s ease,background .14s ease,box-shadow .14s ease;
-  }
-  .card:hover,.card:focus-within{
-    background:#1C2B4B;
-    border-color:#3DDC84;
-    transform:translateY(-2px);
-    box-shadow:0 10px 24px rgba(0,0,0,.35);
-  }
-  .card a{
+  .sec-head{
     display:flex;
     align-items:center;
-    gap:12px;
-    padding:15px 38px 15px 14px;
+    justify-content:space-between;
+    margin:4px 0 12px;
+  }
+  .sec-title{
+    display:flex;
+    align-items:center;
+    gap:9px;
+    font-size:18px;
+    font-weight:700;
+    color:#F8FAFC;
+    margin:0;
+  }
+  .sec-title svg{width:19px;height:19px;color:#38BDF8}
+  .see-all{
+    background:transparent;
+    border:0;
+    color:#CBD5E1;
+    font-size:14px;
+    font-weight:500;
+    padding:6px 10px;
+    border-radius:8px;
+    cursor:pointer;
+  }
+  .see-all:hover,.see-all:focus{outline:0;color:#22D3EE;background:rgba(34,211,238,.10)}
+
+  /* Favoritos Grid */
+  .fav-grid{
+    display:grid;
+    grid-template-columns:repeat(auto-fill,minmax(144px,1fr));
+    gap:14px;
+  }
+  .fav-card{
+    position:relative;
+    background:rgba(15,29,59,.72);
+    border:1.5px solid rgba(255,255,255,.10);
+    border-radius:16px;
+    transition:transform .14s ease,border-color .14s ease,box-shadow .14s ease,background .14s ease;
+  }
+  .fav-card:hover,.fav-card:focus-within{
+    background:rgba(23,44,88,.90);
+    border-color:#22D3EE;
+    box-shadow:0 0 22px rgba(34,211,238,.30);
+    transform:translateY(-2px);
+  }
+  .fav-link{
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    gap:10px;
+    padding:18px 12px 15px;
+    min-height:112px;
     color:#F8FAFC;
     text-decoration:none;
     border-radius:16px;
     outline:0;
-    min-width:0;
+    text-align:center;
   }
-  .badge{
-    width:40px;height:40px;
-    border-radius:11px;
+  .fav-icon-box{
+    width:48px;height:48px;
+    border-radius:13px;
     display:flex;align-items:center;justify-content:center;
-    font-size:16px;
-    font-weight:800;
-    color:#fff;
-    flex-shrink:0;
-    letter-spacing:-.5px;
-    box-shadow:inset 0 1px 0 rgba(255,255,255,.25);
-  }
-  .meta{min-width:0;flex:1}
-  .title{
-    display:block;
-    font-size:16px;
-    font-weight:600;
     overflow:hidden;
-    text-overflow:ellipsis;
-    white-space:nowrap;
+    flex-shrink:0;
+    background:rgba(255,255,255,.06);
   }
-  .host{
-    display:block;
-    font-size:12px;
-    color:#8B98B1;
-    margin-top:2px;
+  .fav-img{width:34px;height:34px;object-fit:contain;border-radius:8px}
+  .fav-monogram{
+    width:48px;height:48px;
+    display:flex;align-items:center;justify-content:center;
+    font-size:18px;font-weight:800;color:#fff;
+  }
+  .fav-title{
+    width:100%;
+    font-size:14px;
+    font-weight:600;
     overflow:hidden;
     text-overflow:ellipsis;
     white-space:nowrap;
   }
   .rm{
     position:absolute;
-    top:8px;right:8px;
+    top:6px;right:6px;
     width:26px;height:26px;
     border-radius:50%;
     border:0;
-    background:rgba(255,255,255,.08);
+    background:rgba(5,11,24,.65);
     color:#94A3B8;
-    font-size:16px;
+    font-size:15px;
     line-height:26px;
     text-align:center;
     cursor:pointer;
     padding:0;
+    opacity:.75;
   }
-  .rm:hover,.rm:focus{background:#EF4444;color:#fff;outline:0}
+  .rm:hover,.rm:focus{opacity:1;background:#EF4444;color:#fff;outline:0}
+
+  /* Histórico Visual Cards */
+  .hist-grid{
+    display:grid;
+    grid-template-columns:repeat(auto-fill,minmax(210px,1fr));
+    gap:14px;
+  }
+  .hist-card{
+    display:flex;
+    flex-direction:column;
+    text-decoration:none;
+    color:#F8FAFC;
+    background:rgba(14,27,54,.78);
+    border:1.5px solid rgba(255,255,255,.10);
+    border-radius:15px;
+    overflow:hidden;
+    outline:0;
+    transition:transform .14s ease,border-color .14s ease,box-shadow .14s ease;
+  }
+  .hist-card:hover,.hist-card:focus{
+    border-color:#22D3EE;
+    box-shadow:0 0 22px rgba(34,211,238,.28);
+    transform:translateY(-2px);
+  }
+  .hist-banner{
+    height:88px;
+    position:relative;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    padding:12px 14px;
+  }
+  .hist-banner::after{
+    content:"";
+    position:absolute;inset:0;
+    background:linear-gradient(180deg,rgba(5,11,24,.08) 0%,rgba(5,11,24,.72) 100%);
+    pointer-events:none;
+  }
+  .hist-icon-wrap{
+    position:relative;z-index:1;
+    width:42px;height:42px;
+    border-radius:11px;
+    background:rgba(8,17,36,.78);
+    border:1px solid rgba(255,255,255,.16);
+    display:flex;align-items:center;justify-content:center;
+    overflow:hidden;
+  }
+  .hist-icon-wrap img{width:26px;height:26px;object-fit:contain;border-radius:6px}
+  .hist-host-label{
+    position:relative;z-index:1;
+    font-size:12px;
+    font-weight:600;
+    color:#E2E8F0;
+    max-width:120px;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+  }
+  .hist-body{
+    padding:11px 14px 13px;
+  }
+  .hist-title{
+    font-size:14px;
+    font-weight:600;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+  }
+  .hist-meta{
+    margin-top:4px;
+    font-size:12px;
+    color:#94A3B8;
+    font-variant-numeric:tabular-nums;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+  }
+
+  /* Listas / Ações (Histórico completo, Limpeza, Configurações, Sobre) */
+  .panel-list{
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+    max-width:860px;
+  }
+  .action-row{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:14px;
+    width:100%;
+    min-height:58px;
+    padding:14px 18px;
+    border-radius:14px;
+    border:1.5px solid rgba(255,255,255,.10);
+    background:rgba(14,27,54,.78);
+    color:#F8FAFC;
+    text-align:left;
+    cursor:pointer;
+    transition:border-color .14s ease,background .14s ease;
+  }
+  .action-row:hover,.action-row:focus{
+    outline:0;
+    border-color:#22D3EE;
+    background:rgba(24,45,88,.88);
+  }
+  .action-info{min-width:0;flex:1}
+  .action-title{font-size:15px;font-weight:600;display:block}
+  .action-sub{font-size:13px;color:#94A3B8;display:block;margin-top:3px}
+  .state-text{
+    font-size:13px;
+    font-weight:700;
+    color:#94A3B8;
+    white-space:nowrap;
+    flex-shrink:0;
+  }
+  .state-text.on{color:#22D3EE}
+
+  .toolbar-inline{
+    display:flex;
+    flex-wrap:wrap;
+    gap:10px;
+    align-items:center;
+    margin-bottom:6px;
+    max-width:860px;
+  }
+  .filter-input{
+    flex:1 1 220px;
+    min-height:44px;
+    padding:10px 14px;
+    border-radius:12px;
+    border:1.5px solid rgba(255,255,255,.12);
+    background:rgba(13,25,51,.85);
+    color:#fff;
+    font-size:14px;
+    outline:0;
+  }
+  .filter-input:focus{border-color:#22D3EE}
+  .btn-danger,.btn-primary{
+    min-height:44px;
+    padding:10px 18px;
+    border-radius:12px;
+    border:1px solid rgba(255,255,255,.14);
+    font-size:14px;
+    font-weight:600;
+    cursor:pointer;
+    white-space:nowrap;
+  }
+  .btn-danger{background:rgba(239,68,68,.18);color:#FCA5A5;border-color:rgba(239,68,68,.38)}
+  .btn-danger:hover,.btn-danger:focus{outline:0;background:#DC2626;color:#fff}
+  .btn-primary{background:linear-gradient(90deg,#1D6FE8,#0EA5E9);color:#fff}
+  .btn-primary:hover,.btn-primary:focus{outline:0;border-color:#22D3EE}
 
   .empty{
-    grid-column:1 / -1;
-    text-align:center;
-    color:#8B98B1;
-    background:rgba(255,255,255,.03);
-    border:1px dashed rgba(255,255,255,.12);
+    background:rgba(14,27,54,.5);
+    border:1px dashed rgba(255,255,255,.14);
     border-radius:16px;
-    padding:28px 16px;
-    font-size:15px;
-  }
-  .hint{
+    padding:28px 18px;
+    color:#94A3B8;
+    font-size:14px;
     text-align:center;
-    color:#7B88A3;
-    font-size:13px;
-    line-height:1.5;
-    margin:28px auto 0;
-    max-width:660px;
+    max-width:860px;
   }
 
-  @media (max-width:520px){
-    .actions{width:100%}
-    #urlBtn,#menuBtn{flex:1}
+  .about-box{
+    background:rgba(14,27,54,.78);
+    border:1px solid rgba(255,255,255,.10);
+    border-radius:16px;
+    padding:22px;
+    max-width:760px;
+    line-height:1.6;
   }
-  @media (min-width:600px){
-    body{padding:36px 28px 48px}
-    .grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
-    .brand h1{font-size:34px}
-    #q{font-size:19px}
-  }
-  @media (min-width:920px){
-    body{padding:44px 40px 52px}
-    .grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
-    .brand h1{font-size:38px}
-    .logo{width:48px;height:48px}
-    .card a{padding:18px 40px 18px 16px}
-    .badge{width:44px;height:44px;font-size:17px}
-    .title{font-size:18px}
-    .hint{font-size:15px}
+  .about-box h3{margin:0 0 8px;font-size:20px}
+  .about-box p{margin:8px 0;color:#CBD5E1;font-size:14px}
+
+  .view{display:none}
+  .view.active{display:block}
+
+  /* Responsivo Celular em Pé */
+  @media (max-width:759px){
+    .shell{flex-direction:column}
+    .sidebar{
+      width:100%;
+      border-right:0;
+      border-bottom:1px solid rgba(255,255,255,.08);
+      padding:12px 14px;
+      gap:10px;
+    }
+    .nav{
+      flex-direction:row;
+      overflow-x:auto;
+      gap:6px;
+      padding-bottom:2px;
+    }
+    .nav-btn{
+      width:auto;
+      flex:0 0 auto;
+      padding:8px 12px;
+      min-height:40px;
+      font-size:13px;
+    }
+    .main{padding:16px 14px 32px;gap:18px}
+    .status-bar{display:none}
+    .fav-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+    .hist-grid{grid-template-columns:1fr;gap:10px}
   }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="brand">
-    <div class="logo" aria-hidden="true">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="#07130D">
-        <path d="M8 5.5v13l11-6.5-11-6.5z"/>
+<div class="bg-horizon"></div>
+<div class="bg-arc"></div>
+
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <svg width="30" height="30" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="tvbGrad" x1="4" y1="4" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#22D3EE"/>
+            <stop offset="1" stop-color="#2563EB"/>
+          </linearGradient>
+        </defs>
+        <path d="M8 6.5C8 4.8 9.9 3.8 11.3 4.7L30.3 16.2C31.7 17.1 31.7 19.1 30.3 20L11.3 31.5C9.9 32.4 8 31.3 8 29.6V6.5Z" fill="url(#tvbGrad)"/>
+        <path d="M13 12.2L23.5 18.1L13 24V12.2Z" fill="#7DD3FC" fill-opacity=".45"/>
       </svg>
+      <div class="brand-name">TV <span>Browser</span></div>
     </div>
-    <h1>TV Browser</h1>
-  </div>
 
-  <div class="search-bar">
-    <form class="search-form" action="https://www.google.com/search">
-      <input id="q" name="q" placeholder="Buscar no Google..." autocomplete="off">
-      <button class="go-btn" type="submit">Buscar</button>
+    <nav class="nav" id="sidebarNav">
+      <button type="button" class="nav-btn active" data-tab="home">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3L3 10.5V20a1 1 0 001 1h5.5v-6h5v6H20a1 1 0 001-1v-9.5L12 3z"/></svg>
+        Início
+      </button>
+      <button type="button" class="nav-btn" data-tab="history">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 103-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+        Histórico
+      </button>
+      <button type="button" class="nav-btn" data-tab="favorites">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9L12 2.5z"/></svg>
+        Favoritos
+      </button>
+      <button type="button" class="nav-btn" data-tab="clean">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/></svg>
+        Limpeza
+      </button>
+      <button type="button" class="nav-btn" data-tab="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 00.3 1.8l.1.1a2 2 0 01-2.8 2.8l-.1-.1a1.6 1.6 0 00-1.8-.3 1.6 1.6 0 00-1 1.5V21a2 2 0 01-4 0v-.2a1.6 1.6 0 00-1-1.5 1.6 1.6 0 00-1.8.3l-.1.1a2 2 0 01-2.8-2.8l.1-.1a1.6 1.6 0 00.3-1.8 1.6 1.6 0 00-1.5-1H3a2 2 0 010-4h.2a1.6 1.6 0 001.5-1 1.6 1.6 0 00-.3-1.8l-.1-.1a2 2 0 012.8-2.8l.1.1a1.6 1.6 0 001.8.3h.1a1.6 1.6 0 00.9-1.5V3a2 2 0 014 0v.2a1.6 1.6 0 001 1.5 1.6 1.6 0 001.8-.3l.1-.1a2 2 0 012.8 2.8l-.1.1a1.6 1.6 0 00-.3 1.8v.1a1.6 1.6 0 001.5.9H21a2 2 0 010 4h-.2a1.6 1.6 0 00-1.4 1z"/></svg>
+        Configurações
+      </button>
+      <button type="button" class="nav-btn" data-tab="about">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><circle cx="12" cy="8" r="1" fill="currentColor"/></svg>
+        Sobre
+      </button>
+    </nav>
+  </aside>
+
+  <main class="main">
+    <div class="status-bar">
+      <div class="net-ind" id="netStatus">Conectado</div>
+      <div class="clock" id="clock">--:--</div>
+      <button type="button" class="gear-btn" title="Configurações" onclick="switchTab('settings')">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 00.3 1.8l.1.1a2 2 0 01-2.8 2.8l-.1-.1a1.6 1.6 0 00-1.8-.3 1.6 1.6 0 00-1 1.5V21a2 2 0 01-4 0v-.2a1.6 1.6 0 00-1-1.5 1.6 1.6 0 00-1.8.3l-.1.1a2 2 0 01-2.8-2.8l.1-.1a1.6 1.6 0 00.3-1.8 1.6 1.6 0 00-1.5-1H3a2 2 0 010-4h.2a1.6 1.6 0 001.5-1 1.6 1.6 0 00-.3-1.8l-.1-.1a2 2 0 012.8-2.8l.1.1a1.6 1.6 0 001.8.3h.1a1.6 1.6 0 00.9-1.5V3a2 2 0 014 0v.2a1.6 1.6 0 001 1.5 1.6 1.6 0 001.8-.3l.1-.1a2 2 0 012.8 2.8l-.1.1a1.6 1.6 0 00-.3 1.8v.1a1.6 1.6 0 001.5.9H21a2 2 0 010 4h-.2a1.6 1.6 0 00-1.4 1z"/></svg>
+      </button>
+    </div>
+
+    <form class="search-wrap" onsubmit="submitSearch(event)">
+      <div class="search-box">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+        <input id="q" placeholder="Pesquisar ou digitar um endereço..." autocomplete="off">
+      </div>
+      <button type="submit" class="go-circle" title="Ir">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg>
+      </button>
     </form>
-    <div class="actions">
-      <button id="urlBtn" type="button" onclick="if(window.TVB)TVB.openToolbar()">Digitar URL</button>
-      <button id="menuBtn" type="button" onclick="if(window.TVB)TVB.openMenu()">Menu</button>
-    </div>
-  </div>
 
-  <div class="sec-title">Favoritos</div>
-  <div id="grid" class="grid"></div>
+    <!-- INÍCIO -->
+    <section id="view-home" class="view active">
+      <div class="sec-head">
+        <h2 class="sec-title">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9L12 2.5z"/></svg>
+          Favoritos
+        </h2>
+        <button type="button" class="see-all" onclick="switchTab('favorites')">Ver todos →</button>
+      </div>
+      <div id="homeFavGrid" class="fav-grid"></div>
 
-  <p class="hint">Na TV: seta ↑ até o topo ou botão MENU para barra de endereço, favoritos (★), histórico e ajustes.</p>
+      <div class="sec-head" style="margin-top:26px">
+        <h2 class="sec-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 103-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+          Histórico
+        </h2>
+        <button type="button" class="see-all" onclick="switchTab('history')">Ver mais →</button>
+      </div>
+      <div id="homeHistGrid" class="hist-grid"></div>
+    </section>
+
+    <!-- HISTÓRICO -->
+    <section id="view-history" class="view">
+      <div class="sec-head">
+        <h2 class="sec-title">Histórico de Navegação</h2>
+      </div>
+      <div class="toolbar-inline">
+        <input id="histFilter" class="filter-input" placeholder="Filtrar histórico por nome ou site..." oninput="renderHistoryFull()">
+        <button type="button" class="btn-danger" onclick="doClearHistory()">Limpar Histórico</button>
+      </div>
+      <div id="histFullList" class="panel-list"></div>
+    </section>
+
+    <!-- FAVORITOS -->
+    <section id="view-favorites" class="view">
+      <div class="sec-head">
+        <h2 class="sec-title">Todos os Favoritos</h2>
+      </div>
+      <div id="favFullGrid" class="fav-grid"></div>
+    </section>
+
+    <!-- LIMPEZA -->
+    <section id="view-clean" class="view">
+      <div class="sec-head">
+        <h2 class="sec-title">Limpeza e Privacidade</h2>
+      </div>
+      <div class="panel-list">
+        <button type="button" class="action-row" onclick="doClearHistory()">
+          <span class="action-info">
+            <span class="action-title">Limpar Histórico de Navegação</span>
+            <span class="action-sub">Apaga a lista de páginas visitadas recentemente</span>
+          </span>
+          <span class="state-text">Limpar</span>
+        </button>
+        <button type="button" class="action-row" onclick="if(window.TVB)TVB.clearCache()">
+          <span class="action-info">
+            <span class="action-title">Limpar Cache de Páginas</span>
+            <span class="action-sub">Remove arquivos temporários para liberar espaço</span>
+          </span>
+          <span class="state-text">Limpar</span>
+        </button>
+        <button type="button" class="action-row" onclick="if(window.TVB)TVB.clearCookies()">
+          <span class="action-info">
+            <span class="action-title">Limpar Cookies e Dados de Sites</span>
+            <span class="action-sub">Encerra logins e apaga sessões guardadas</span>
+          </span>
+          <span class="state-text">Limpar</span>
+        </button>
+        <button type="button" class="action-row" onclick="if(window.TVB)TVB.clearAll()">
+          <span class="action-info">
+            <span class="action-title">Limpar Tudo (Histórico + Cache + Cookies)</span>
+            <span class="action-sub">Restaura uma navegação limpa mantendo seus favoritos salvos</span>
+          </span>
+          <span class="state-text on">Limpar Tudo</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- CONFIGURAÇÕES -->
+    <section id="view-settings" class="view">
+      <div class="sec-head">
+        <h2 class="sec-title">Configurações do Navegador</h2>
+      </div>
+      <div id="settingsList" class="panel-list"></div>
+    </section>
+
+    <!-- SOBRE -->
+    <section id="view-about" class="view">
+      <div class="sec-head">
+        <h2 class="sec-title">Sobre o TV Browser</h2>
+      </div>
+      <div class="about-box">
+        <h3>TV Browser <span id="appVer" style="color:#38BDF8;font-size:15px;font-weight:600"></span></h3>
+        <p>Navegador leve desenvolvido para Android TV, TV Boxes de entrada e smartphones.</p>
+        <p><strong>Recursos ativos:</strong> guia única com baixo consumo de memória, bloqueador nativo de anúncios e popups, cursor virtual por D-pad e reprodução em tela cheia com player oficial Android TV (Media3 Leanback).</p>
+        <p><strong>Dica de uso na TV:</strong> mova a seta até o topo ou aperte <strong>MENU</strong> para focar a barra de endereço, favoritar a página atual (☆) ou abrir opções rápidas.</p>
+      </div>
+    </section>
+  </main>
 </div>
 
 <script>
+var currentTab='home';
 var PALETTE=[
-  'linear-gradient(135deg,#EF4444,#DC2626)',
-  'linear-gradient(135deg,#3B82F6,#2563EB)',
-  'linear-gradient(135deg,#10B981,#059669)',
-  'linear-gradient(135deg,#F59E0B,#D97706)',
-  'linear-gradient(135deg,#8B5CF6,#7C3AED)',
-  'linear-gradient(135deg,#EC4899,#DB2777)',
-  'linear-gradient(135deg,#06B6D4,#0891B2)'
+  'linear-gradient(135deg,#EF4444,#B91C1C)',
+  'linear-gradient(135deg,#3B82F6,#1D4ED8)',
+  'linear-gradient(135deg,#10B981,#047857)',
+  'linear-gradient(135deg,#F59E0B,#B45309)',
+  'linear-gradient(135deg,#8B5CF6,#6D28D9)',
+  'linear-gradient(135deg,#06B6D4,#0E7490)'
 ];
+
 function hostOf(u){
-  try{return u.replace(/^https?:\/\//i,'').split('/')[0].replace(/^www\./i,'')}catch(e){return u}
+  try{return String(u||'').replace(/^https?:\/\//i,'').split('/')[0].replace(/^www\./i,'')}catch(e){return ''}
 }
 function colorFor(s){
-  var h=0;for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;
+  var h=0;s=String(s||'');
+  for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;
   return PALETTE[Math.abs(h)%PALETTE.length];
 }
-function renderFavs(){
-  var g=document.getElementById('grid');
-  g.innerHTML='';
+function fmtTime(ts){
+  if(!ts)return '';
+  try{
+    var d=new Date(ts);
+    var p=function(n){return n<10?'0'+n:n};
+    return p(d.getDate())+'/'+p(d.getMonth()+1)+' '+p(d.getHours())+':'+p(d.getMinutes());
+  }catch(e){return ''}
+}
+
+function brandSvgFor(host){
+  host=(host||'').toLowerCase();
+  if(host.indexOf('youtube.com')>=0||host.indexOf('youtu.be')>=0){
+    return '<svg width="36" height="26" viewBox="0 0 36 26"><rect width="36" height="26" rx="7" fill="#FF0000"/><path d="M14.5 8.5L23.5 13L14.5 17.5V8.5Z" fill="#fff"/></svg>';
+  }
+  if(host==='google.com'||host.indexOf('.google.com')>=0){
+    return '<svg width="32" height="32" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1C3.3 21.4 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.3 14.3c-.2-.7-.4-1.5-.4-2.3s.2-1.6.4-2.3V6.6H1.3C.5 8.2 0 10.1 0 12s.5 3.8 1.3 5.4l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C18 1.2 15.2 0 12 0 7.3 0 3.3 2.6 1.3 6.6l4 3.1c.9-2.9 3.6-4.9 6.7-4.9z"/></svg>';
+  }
+  if(host.indexOf('globoplay')>=0){
+    return '<span style="font-size:12px;font-weight:800;line-height:1.05;color:#FF5A1F;letter-spacing:-.4px">globo<br>play</span>';
+  }
+  if(host==='globo.com'||host==='g1.globo.com'){
+    return '<svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#1E40AF"/><circle cx="16" cy="16" r="9" fill="#fff"/><rect x="10.5" y="11.5" width="11" height="9" rx="3" fill="#1E40AF"/><circle cx="16" cy="16" r="3" fill="#fff"/></svg>';
+  }
+  if(host.indexOf('uol.com')>=0){
+    return '<span style="width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,#F97316,#DC2626,#9333EA);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:900;color:#fff">UOL</span>';
+  }
+  if(host.indexOf('terra.com')>=0){
+    return '<svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#84CC16"/><circle cx="16" cy="16" r="8" fill="#F97316"/><circle cx="17" cy="15" r="4" fill="#0EA5E9"/></svg>';
+  }
+  return '';
+}
+
+function makeIconElement(title, url, savedIcon, sizeClass){
+  var wrap=document.createElement('div');
+  wrap.className=sizeClass;
+  var host=hostOf(url);
+  var fallbackHtml=brandSvgFor(host);
+
+  var renderFallback=function(){
+    wrap.innerHTML='';
+    if(fallbackHtml){
+      wrap.innerHTML=fallbackHtml;
+    }else{
+      var m=document.createElement('span');
+      m.className='fav-monogram';
+      m.style.background=colorFor(host||title);
+      m.textContent=(title||host||'S').slice(0,2).toUpperCase();
+      wrap.appendChild(m);
+    }
+  };
+
+  if(savedIcon&&savedIcon.length>6){
+    var img=document.createElement('img');
+    img.className=sizeClass==='fav-icon-box'?'fav-img':'';
+    img.referrerPolicy='no-referrer';
+    img.alt='';
+    img.src=savedIcon;
+    img.onerror=renderFallback;
+    wrap.appendChild(img);
+  }else{
+    renderFallback();
+  }
+  return wrap;
+}
+
+function makeFavCard(item){
+  var title=(item.title||hostOf(item.url)||'Site').trim();
+  var d=document.createElement('div');d.className='fav-card';
+  var a=document.createElement('a');a.className='fav-link';a.href=item.url;
+  a.appendChild(makeIconElement(title,item.url,item.icon||'','fav-icon-box'));
+  var t=document.createElement('span');t.className='fav-title';t.textContent=title;
+  a.appendChild(t);
+  var b=document.createElement('button');b.type='button';b.className='rm';b.textContent='×';
+  b.title='Remover favorito';
+  b.onclick=function(ev){ev.preventDefault();ev.stopPropagation();if(window.TVB)TVB.removeFavorite(item.url)};
+  d.appendChild(a);d.appendChild(b);
+  return d;
+}
+
+function renderFavorites(){
   var list=[];
   try{if(window.TVB)list=JSON.parse(TVB.getFavorites()||'[]')}catch(e){}
+  var homeG=document.getElementById('homeFavGrid');
+  var fullG=document.getElementById('favFullGrid');
+  homeG.innerHTML='';fullG.innerHTML='';
+  if(!list.length){
+    var em1=document.createElement('div');em1.className='empty';em1.textContent='Nenhum favorito salvo ainda. Abra um site e toque na estrela (☆) no topo.';
+    var em2=em1.cloneNode(true);
+    homeG.appendChild(em1);fullG.appendChild(em2);
+    return;
+  }
+  list.slice(0,6).forEach(function(item){homeG.appendChild(makeFavCard(item))});
+  list.forEach(function(item){fullG.appendChild(makeFavCard(item))});
+}
+
+function renderHistoryHome(){
+  var g=document.getElementById('homeHistGrid');
+  g.innerHTML='';
+  var list=[];
+  try{if(window.TVB)list=JSON.parse(TVB.getHistory()||'[]')}catch(e){}
   if(!list.length){
     var em=document.createElement('div');
     em.className='empty';
-    em.textContent='Nenhum favorito salvo ainda. Abra um site e toque na estrela (☆) na barra de endereço.';
+    em.style.gridColumn='1 / -1';
+    em.textContent='Suas páginas visitadas aparecerão aqui rapidamente.';
     g.appendChild(em);
     return;
   }
-  list.forEach(function(item){
-    var title=(item.title||hostOf(item.url)||'Site').trim();
-    var host=hostOf(item.url||'');
-    var d=document.createElement('div');d.className='card';
-    var a=document.createElement('a');a.href=item.url;
-    var badge=document.createElement('span');
-    badge.className='badge';
-    badge.style.background=colorFor(title);
-    badge.textContent=title.slice(0,2).toUpperCase();
-    var meta=document.createElement('span');meta.className='meta';
-    var t=document.createElement('span');t.className='title';t.textContent=title;
-    var h=document.createElement('span');h.className='host';h.textContent=host;
-    meta.appendChild(t);meta.appendChild(h);
-    a.appendChild(badge);a.appendChild(meta);
-    var b=document.createElement('button');b.type='button';b.className='rm';b.textContent='×';
-    b.onclick=function(ev){ev.preventDefault();ev.stopPropagation();if(window.TVB)TVB.removeFavorite(item.url)};
-    d.appendChild(a);d.appendChild(b);g.appendChild(d);
+  list.slice(0,4).forEach(function(item){
+    var host=hostOf(item.url);
+    var title=(item.title||host||'Página').trim();
+    var a=document.createElement('a');
+    a.className='hist-card';
+    a.href=item.url;
+    var ban=document.createElement('div');
+    ban.className='hist-banner';
+    ban.style.background=colorFor(host);
+    ban.appendChild(makeIconElement(title,item.url,item.icon||'','hist-icon-wrap'));
+    var hl=document.createElement('span');hl.className='hist-host-label';hl.textContent=host;
+    ban.appendChild(hl);
+    var body=document.createElement('div');body.className='hist-body';
+    var tt=document.createElement('div');tt.className='hist-title';tt.textContent=title;
+    var mt=document.createElement('div');mt.className='hist-meta';mt.textContent=fmtTime(item.ts)||host;
+    body.appendChild(tt);body.appendChild(mt);
+    a.appendChild(ban);a.appendChild(body);
+    g.appendChild(a);
   });
 }
-renderFavs();
+
+function renderHistoryFull(){
+  var box=document.getElementById('histFullList');
+  box.innerHTML='';
+  var q=(document.getElementById('histFilter').value||'').toLowerCase().trim();
+  var list=[];
+  try{if(window.TVB)list=JSON.parse(TVB.getHistory()||'[]')}catch(e){}
+  var filtered=list.filter(function(item){
+    if(!q)return true;
+    return (item.title||'').toLowerCase().indexOf(q)>=0||(item.url||'').toLowerCase().indexOf(q)>=0;
+  });
+  if(!filtered.length){
+    var em=document.createElement('div');em.className='empty';
+    em.textContent=q?'Nenhum item encontrado para essa busca.':'Nenhum site no histórico ainda.';
+    box.appendChild(em);
+    return;
+  }
+  filtered.forEach(function(item){
+    var host=hostOf(item.url);
+    var title=(item.title||host||'Página').trim();
+    var btn=document.createElement('button');btn.type='button';btn.className='action-row';
+    btn.onclick=function(){if(window.TVB)TVB.navigate(item.url);else location.href=item.url};
+    var iconEl=makeIconElement(title,item.url,item.icon||'','hist-icon-wrap');
+    var info=document.createElement('span');info.className='action-info';
+    var t=document.createElement('span');t.className='action-title';t.textContent=title;
+    var s=document.createElement('span');s.className='action-sub';s.textContent=host+(item.ts?' · '+fmtTime(item.ts):'');
+    info.appendChild(t);info.appendChild(s);
+    btn.appendChild(iconEl);btn.appendChild(info);
+    box.appendChild(btn);
+  });
+}
+
+function renderSettings(){
+  var box=document.getElementById('settingsList');
+  box.innerHTML='';
+  var cfg={adblock:true,nativePlayer:true,desktopMode:false};
+  try{if(window.TVB)cfg=JSON.parse(TVB.getSettings()||'{}')}catch(e){}
+  var defs=[
+    {key:'adblock',title:'Bloqueio de Anúncios (Adblock)',sub:'Bloqueia popups, banners e rastreadores nos sites',val:!!cfg.adblock},
+    {key:'nativePlayer',title:'Player Nativo Automático (Android TV)',sub:'Abre vídeos e transmissões compatíveis no player oficial da TV',val:!!cfg.nativePlayer},
+    {key:'desktopMode',title:'Modo Desktop (Versão PC)',sub:'Carrega a versão completa de computador nos sites visitados',val:!!cfg.desktopMode}
+  ];
+  defs.forEach(function(item){
+    var btn=document.createElement('button');btn.type='button';btn.className='action-row';
+    btn.onclick=function(){
+      if(window.TVB){TVB.toggleSetting(item.key);renderSettings();}
+    };
+    var info=document.createElement('span');info.className='action-info';
+    var t=document.createElement('span');t.className='action-title';t.textContent=item.title;
+    var s=document.createElement('span');s.className='action-sub';s.textContent=item.sub;
+    info.appendChild(t);info.appendChild(s);
+    var st=document.createElement('span');st.className='state-text'+(item.val?' on':'');
+    st.textContent=item.val?'ATIVADO':'DESATIVADO';
+    btn.appendChild(info);btn.appendChild(st);
+    box.appendChild(btn);
+  });
+}
+
+function doClearHistory(){
+  if(window.TVB)TVB.clearHistory();
+  renderAll();
+}
+
+function switchTab(tab){
+  currentTab=tab;
+  document.querySelectorAll('.nav-btn').forEach(function(b){
+    b.classList.toggle('active',b.getAttribute('data-tab')===tab);
+  });
+  document.querySelectorAll('.view').forEach(function(v){
+    v.classList.toggle('active',v.id==='view-'+tab);
+  });
+  if(tab==='history')renderHistoryFull();
+  if(tab==='settings')renderSettings();
+}
+
+function submitSearch(ev){
+  ev.preventDefault();
+  var val=(document.getElementById('q').value||'').trim();
+  if(!val)return;
+  if(window.TVB)TVB.navigate(val);
+  else location.href='https://www.google.com/search?q='+encodeURIComponent(val);
+}
+
+function updateClock(){
+  var d=new Date();
+  var p=function(n){return n<10?'0'+n:n};
+  document.getElementById('clock').textContent=p(d.getHours())+':'+p(d.getMinutes());
+  document.getElementById('netStatus').textContent=navigator.onLine?'Online':'Sem conexão';
+}
+
+function renderAll(){
+  renderFavorites();
+  renderHistoryHome();
+  if(currentTab==='history')renderHistoryFull();
+  if(currentTab==='settings')renderSettings();
+  try{if(window.TVB)document.getElementById('appVer').textContent='v'+TVB.getAppVersion()}catch(e){}
+}
+
+document.querySelectorAll('#sidebarNav .nav-btn').forEach(function(btn){
+  btn.addEventListener('click',function(){switchTab(btn.getAttribute('data-tab'))});
+});
+window.addEventListener('online',updateClock);
+window.addEventListener('offline',updateClock);
+updateClock();
+setInterval(updateClock,15000);
+renderAll();
 </script>
 </body>
 </html>

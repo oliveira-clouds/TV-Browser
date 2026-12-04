@@ -14,7 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.text.InputType
-import android.text.TextUtils
+import android.util.Base64
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -41,6 +41,7 @@ import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -104,26 +105,51 @@ private object HistoryStore {
         return try { JSONArray(raw) } catch (_: Throwable) { JSONArray() }
     }
 
-    fun add(ctx: Context, title: String, url: String) {
+    fun add(ctx: Context, title: String, url: String, icon: String = "") {
         if (!url.startsWith("http", true)) return
         val cleanUrl = url.trim()
         val cleanTitle = title.trim().ifEmpty { cleanUrl.substringAfter("://").substringBefore('/') }
         val arr = list(ctx)
+        var existingIcon = icon
+        if (existingIcon.isBlank()) {
+            for (i in 0 until arr.length()) {
+                val it = arr.optJSONObject(i) ?: continue
+                if (it.optString("url") == cleanUrl) {
+                    existingIcon = it.optString("icon")
+                    break
+                }
+            }
+        }
         val out = JSONArray()
         out.put(
             JSONObject()
                 .put("title", cleanTitle)
                 .put("url", cleanUrl)
                 .put("ts", System.currentTimeMillis())
+                .put("icon", existingIcon)
         )
         for (i in 0 until arr.length()) {
             if (out.length() >= MAX_ITEMS) break
             val item = arr.optJSONObject(i) ?: continue
-            if (!item.optString("url").equals(cleanUrl, ignoreCase = false)) {
+            if (item.optString("url") != cleanUrl) {
                 out.put(item)
             }
         }
         prefs(ctx).edit().putString(KEY, out.toString()).apply()
+    }
+
+    fun updateIcon(ctx: Context, url: String, icon: String) {
+        if (icon.isBlank() || !url.startsWith("http", true)) return
+        val arr = list(ctx)
+        var changed = false
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optString("url") == url && item.optString("icon") != icon) {
+                item.put("icon", icon)
+                changed = true
+            }
+        }
+        if (changed) prefs(ctx).edit().putString(KEY, arr.toString()).apply()
     }
 
     fun clear(ctx: Context) {
@@ -136,12 +162,12 @@ private object Favorites {
     private const val KEY = "favorites"
     private val DEFAULTS = listOf(
         "YouTube" to "https://www.youtube.com",
+        "Google" to "https://www.google.com",
         "Globo" to "https://globo.com",
         "Globoplay" to "https://globoplay.globo.com",
-        "Globo Esporte" to "https://ge.globo.com",
-        "G1" to "https://g1.globo.com",
         "UOL" to "https://www.uol.com.br",
         "Terra" to "https://www.terra.com.br",
+        "G1" to "https://g1.globo.com",
         "Mercado Livre" to "https://www.mercadolivre.com.br"
     )
 
@@ -152,7 +178,7 @@ private object Favorites {
         val raw = p.getString(KEY, null)
         if (raw == null) {
             val arr = JSONArray()
-            DEFAULTS.forEach { (t, u) -> arr.put(JSONObject().put("title", t).put("url", u)) }
+            DEFAULTS.forEach { (t, u) -> arr.put(JSONObject().put("title", t).put("url", u).put("icon", "")) }
             p.edit().putString(KEY, arr.toString()).apply()
             return arr
         }
@@ -163,26 +189,41 @@ private object Favorites {
         val norm = norm(url)
         val arr = list(ctx)
         for (i in 0 until arr.length()) {
-            if (norm(arr.getJSONObject(i).optString("url")) == norm) return true
+            if (norm(arr.optJSONObject(i)?.optString("url") ?: "") == norm) return true
         }
         return false
     }
 
-    fun toggle(ctx: Context, title: String, url: String): Boolean {
+    fun toggle(ctx: Context, title: String, url: String, icon: String = ""): Boolean {
         val norm = norm(url)
         val arr = list(ctx)
         val out = JSONArray()
         var removed = false
         for (i in 0 until arr.length()) {
-            val item = arr.getJSONObject(i)
+            val item = arr.optJSONObject(i) ?: continue
             if (norm(item.optString("url")) == norm) removed = true else out.put(item)
         }
         if (!removed) {
             val cleanTitle = title.trim().ifEmpty { url.substringAfter("://").substringBefore('/') }
-            out.put(JSONObject().put("title", cleanTitle).put("url", url))
+            out.put(JSONObject().put("title", cleanTitle).put("url", url).put("icon", icon))
         }
         prefs(ctx).edit().putString(KEY, out.toString()).apply()
         return !removed
+    }
+
+    fun updateIcon(ctx: Context, url: String, icon: String) {
+        if (icon.isBlank() || !url.startsWith("http", true)) return
+        val norm = norm(url)
+        val arr = list(ctx)
+        var changed = false
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (norm(item.optString("url")) == norm && item.optString("icon") != icon) {
+                item.put("icon", icon)
+                changed = true
+            }
+        }
+        if (changed) prefs(ctx).edit().putString(KEY, arr.toString()).apply()
     }
 
     fun remove(ctx: Context, url: String) {
@@ -190,7 +231,7 @@ private object Favorites {
         val arr = list(ctx)
         val out = JSONArray()
         for (i in 0 until arr.length()) {
-            val item = arr.getJSONObject(i)
+            val item = arr.optJSONObject(i) ?: continue
             if (norm(item.optString("url")) != norm) out.put(item)
         }
         prefs(ctx).edit().putString(KEY, out.toString()).apply()
@@ -201,10 +242,14 @@ private object Favorites {
 
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
+    private lateinit var browserColumn: LinearLayout
     private lateinit var wv: WebView
     private lateinit var cursor: CursorView
-    private lateinit var bar: TextView
-    private lateinit var toolbar: LinearLayout
+    private lateinit var topBar: LinearLayout
+    private lateinit var btnBack: Button
+    private lateinit var btnFwd: Button
+    private lateinit var urlBox: LinearLayout
+    private lateinit var lockIcon: TextView
     private lateinit var input: EditText
     private lateinit var favBtn: Button
     private lateinit var menuPanel: FrameLayout
@@ -217,9 +262,12 @@ class MainActivity : Activity() {
     private var exitVideo: WebChromeClient.CustomViewCallback? = null
     private var pseudoVideo = false
     private var lastBack = 0L
-    private var activeMenuTab = 0 // 0=Histórico, 1=Limpeza, 2=Ajustes
+    private var activeMenuTab = 0
+    private var topBarCooldownUntil = 0L
 
     @Volatile private var currentUrl = ""
+    @Volatile private var currentIconData = ""
+    @Volatile private var currentIconUrl = ""
     @Volatile private var lastStream: CapturedStream? = null
     @Volatile private var ytVideoUrl: String? = null
     @Volatile private var ytAudioUrl: String? = null
@@ -246,14 +294,97 @@ class MainActivity : Activity() {
         fun removeFavorite(url: String) {
             Favorites.remove(this@MainActivity, url)
             runOnUiThread {
-                updateBarAndStar()
-                if (currentUrl.startsWith("file:")) wv.evaluateJavascript("renderFavs&&renderFavs()", null)
+                updateTopBar()
+                if (currentUrl.startsWith("file:")) wv.evaluateJavascript("renderAll&&renderAll()", null)
             }
         }
 
         @JavascriptInterface
+        fun getHistory(): String = HistoryStore.list(this@MainActivity).toString()
+
+        @JavascriptInterface
+        fun clearHistory() {
+            HistoryStore.clear(this@MainActivity)
+            runOnUiThread {
+                wv.clearHistory()
+                if (currentUrl.startsWith("file:")) wv.evaluateJavascript("renderAll&&renderAll()", null)
+            }
+        }
+
+        @JavascriptInterface
+        fun clearCache() {
+            runOnUiThread {
+                wv.clearCache(true)
+                Toast.makeText(this@MainActivity, "Cache limpo", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        @JavascriptInterface
+        fun clearCookies() {
+            runOnUiThread {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                WebStorage.getInstance().deleteAllData()
+                Toast.makeText(this@MainActivity, "Cookies e dados limpos", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        @JavascriptInterface
+        fun clearAll() {
+            HistoryStore.clear(this@MainActivity)
+            runOnUiThread {
+                wv.clearHistory()
+                wv.clearCache(true)
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                WebStorage.getInstance().deleteAllData()
+                if (currentUrl.startsWith("file:")) wv.evaluateJavascript("renderAll&&renderAll()", null)
+                Toast.makeText(this@MainActivity, "Histórico, cache e cookies limpos", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        @JavascriptInterface
+        fun getSettings(): String = JSONObject()
+            .put("adblock", adblockEnabled)
+            .put("nativePlayer", nativePlayerEnabled)
+            .put("desktopMode", desktopMode)
+            .toString()
+
+        @JavascriptInterface
+        fun toggleSetting(key: String): String {
+            when (key) {
+                "adblock" -> {
+                    adblockEnabled = !adblockEnabled
+                    BrowserPrefs.setAdblockEnabled(this@MainActivity, adblockEnabled)
+                }
+                "nativePlayer" -> {
+                    nativePlayerEnabled = !nativePlayerEnabled
+                    BrowserPrefs.setNativePlayerEnabled(this@MainActivity, nativePlayerEnabled)
+                }
+                "desktopMode" -> {
+                    desktopMode = !desktopMode
+                    BrowserPrefs.setDesktopMode(this@MainActivity, desktopMode)
+                    runOnUiThread { applyUserAgent() }
+                }
+            }
+            return getSettings()
+        }
+
+        @JavascriptInterface
+        fun navigate(queryOrUrl: String) {
+            runOnUiThread { go(queryOrUrl) }
+        }
+
+        @JavascriptInterface
+        fun getAppVersion(): String = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0"
+        }.getOrDefault("1.0")
+
+        @JavascriptInterface
         fun openToolbar() {
-            runOnUiThread { showToolbar(openKeyboard = true) }
+            runOnUiThread {
+                if (topBar.visibility == View.VISIBLE) focusUrlInput(openKeyboard = true)
+            }
         }
 
         @JavascriptInterface
@@ -301,12 +432,19 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = 0xFF060D1C.toInt()
+        window.navigationBarColor = 0xFF060D1C.toInt()
+
         adblockEnabled = BrowserPrefs.isAdblockEnabled(this)
         nativePlayerEnabled = BrowserPrefs.isNativePlayerEnabled(this)
         desktopMode = BrowserPrefs.isDesktopMode(this)
 
-        root = FrameLayout(this)
-        wv = WebView(this)
+        root = FrameLayout(this).apply { setBackgroundColor(0xFF060D1C.toInt()) }
+        browserColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wv = WebView(this).apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
         cursor = CursorView(this)
 
         wv.settings.apply {
@@ -323,7 +461,7 @@ class MainActivity : Activity() {
         defaultUserAgent = wv.settings.userAgentString ?: ""
         applyUserAgent()
 
-        wv.setBackgroundColor(Color.BLACK)
+        wv.setBackgroundColor(0xFF060D1C.toInt())
         wv.addJavascriptInterface(WebBridge(), "TVB")
 
         wv.webViewClient = object : WebViewClient() {
@@ -355,17 +493,33 @@ class MainActivity : Activity() {
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
                 currentUrl = url
                 currentTitle = ""
+                currentIconData = ""
+                currentIconUrl = ""
+                favicon?.let { cacheFaviconBitmap(it) }
                 resetPageStreams()
                 if (pseudoVideo) exitPseudoVideo()
-                updateBarAndStar()
+                updateTopBar()
                 if (adblockEnabled) applyCosmetics(url)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                if (!url.isNullOrBlank()) {
+                    currentUrl = url
+                    currentTitle = view?.title ?: currentTitle
+                    updateTopBar()
+                    if (!isReload && url.startsWith("http", true) && !isAdNavigation(url)) {
+                        HistoryStore.add(this@MainActivity, currentTitle, url, activeFavicon())
+                    }
+                }
             }
 
             override fun onPageFinished(v: WebView, url: String) {
                 currentTitle = v.title ?: ""
-                updateBarAndStar()
+                updateTopBar()
                 if (url.startsWith("http", true) && !isAdNavigation(url)) {
-                    HistoryStore.add(this@MainActivity, currentTitle, url)
+                    HistoryStore.add(this@MainActivity, currentTitle, url, activeFavicon())
+                    extractPageFaviconUrl(url)
                 }
                 if (adblockEnabled) {
                     applyCosmetics(url)
@@ -374,7 +528,19 @@ class MainActivity : Activity() {
                 installVideoWatcher()
             }
         }
+
         wv.webChromeClient = object : WebChromeClient() {
+            override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
+                if (icon == null) return
+                cacheFaviconBitmap(icon)
+                val u = currentUrl
+                val fav = activeFavicon()
+                if (u.startsWith("http", true) && fav.isNotBlank()) {
+                    Favorites.updateIcon(this@MainActivity, u, fav)
+                    HistoryStore.updateIcon(this@MainActivity, u, fav)
+                }
+            }
+
             override fun onCreateWindow(
                 view: WebView,
                 isDialog: Boolean,
@@ -404,56 +570,98 @@ class MainActivity : Activity() {
 
                 pseudoVideo = false
                 video = view; exitVideo = cb
-                wv.visibility = View.GONE
-                root.addView(view, FrameLayout.LayoutParams(-1, -1))
+                browserColumn.visibility = View.GONE
+                root.addView(view, 0, FrameLayout.LayoutParams(-1, -1))
                 enterWebFullscreenCursor(view)
             }
 
             override fun onHideCustomView() {
                 video?.let { root.removeView(it) }
                 video = null; exitVideo = null
+                browserColumn.visibility = View.VISIBLE
                 leaveWebFullscreenCursor()
-                wv.visibility = View.VISIBLE
             }
         }
+
+        topBar = buildTopBar()
+        topBar.visibility = View.GONE
+
+        browserColumn.addView(topBar, LinearLayout.LayoutParams(-1, -2))
+        browserColumn.addView(wv, LinearLayout.LayoutParams(-1, 0, 1f))
 
         cursor.web = wv
         cursor.onTopEdge = {
-            if (video == null && !pseudoVideo && menuPanel.visibility != View.VISIBLE) {
-                showToolbar(openKeyboard = false)
+            if (video == null &&
+                !pseudoVideo &&
+                menuPanel.visibility != View.VISIBLE &&
+                topBar.visibility == View.VISIBLE &&
+                !topBar.hasFocus() &&
+                System.currentTimeMillis() >= topBarCooldownUntil
+            ) {
+                focusUrlInput(openKeyboard = false)
             }
         }
-
-        bar = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            background = pillBg(0xAA10182A.toInt(), 0x55FFFFFF)
-            setPadding(dp(14), dp(7), dp(14), dp(7))
-            textSize = 13f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            isFocusable = false
-            setOnClickListener { showToolbar(openKeyboard = true) }
-        }
-
-        toolbar = buildToolbar()
-        toolbar.visibility = View.GONE
 
         menuPanel = buildMenuPanel()
         menuPanel.visibility = View.GONE
 
-        root.addView(wv, FrameLayout.LayoutParams(-1, -1))
+        root.addView(browserColumn, FrameLayout.LayoutParams(-1, -1))
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
-        root.addView(bar, FrameLayout.LayoutParams(-2, -2).apply {
-            gravity = Gravity.TOP or Gravity.LEFT; setMargins(dp(10), dp(10), dp(10), 0)
-        })
-        root.addView(toolbar, FrameLayout.LayoutParams(-1, -2).apply {
-            setMargins(dp(10), dp(10), dp(10), 0)
-        })
         root.addView(menuPanel, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
         wv.loadUrl(HOME_URL)
         Adblock.start(this)
+    }
+
+    private fun activeFavicon(): String = currentIconData.ifBlank { currentIconUrl }
+
+    private fun cacheFaviconBitmap(bmp: Bitmap) {
+        runCatching {
+            val maxDim = 64
+            val w = bmp.width
+            val h = bmp.height
+            if (w <= 0 || h <= 0) return
+            val scaled = if (w > maxDim || h > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(w, h)
+                Bitmap.createScaledBitmap(
+                    bmp,
+                    (w * scale).toInt().coerceAtLeast(1),
+                    (h * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                bmp
+            }
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.PNG, 90, out)
+            val bytes = out.toByteArray()
+            if (bytes.size <= 14_000) {
+                currentIconData = "data:image/png;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+            }
+            if (scaled !== bmp) scaled.recycle()
+        }
+    }
+
+    private fun extractPageFaviconUrl(pageUrl: String) {
+        wv.evaluateJavascript(
+            "(function(){var l=document.querySelector(\"link[rel='apple-touch-icon'],link[rel~='icon']\");" +
+                "return l&&l.href?l.href:''})()"
+        ) { res ->
+            val raw = res?.let {
+                try { org.json.JSONTokener(it).nextValue() as? String } catch (_: Throwable) { null }
+            }.orEmpty().trim()
+            val resolved = if (raw.startsWith("http", true)) raw
+            else originOf(pageUrl).takeIf { it.isNotEmpty() }?.let { "$it/favicon.ico" }.orEmpty()
+            if (resolved.isNotBlank()) {
+                currentIconUrl = resolved
+                val fav = activeFavicon()
+                if (fav.isNotBlank()) {
+                    Favorites.updateIcon(this@MainActivity, pageUrl, fav)
+                    HistoryStore.updateIcon(this@MainActivity, pageUrl, fav)
+                }
+            }
+        }
     }
 
     private fun applyUserAgent() {
@@ -488,7 +696,6 @@ class MainActivity : Activity() {
         if (PlayerSession.hasFailed(url)) return
         val origin = headers["Origin"] ?: originOf(referer)
 
-        // 1. YouTube fluxos separados (ignorando SABR/UMP)
         if (url.contains("googlevideo.com/videoplayback", true)) {
             if (url.contains("ump=1", true) || url.contains("sabr=1", true)) return
             val clean = stripRangeParams(url)
@@ -506,7 +713,6 @@ class MainActivity : Activity() {
             return
         }
 
-        // 2. Streams diretos (.m3u8, .mpd, .mp4)
         if (!SEGMENT_OR_STATIC.containsMatchIn(url) && !isAdOrPreviewUrl(url)) {
             val mime = inferMime(url)
             if (mime.isNotEmpty()) {
@@ -515,7 +721,6 @@ class MainActivity : Activity() {
             }
         }
 
-        // 3. Sondagem leve para URLs de manifesto/stream sem extensão
         if (!SEGMENT_OR_STATIC.containsMatchIn(url) &&
             !isAdOrPreviewUrl(url) &&
             (CANDIDATE_HINT.containsMatchIn(url) ||
@@ -706,8 +911,7 @@ class MainActivity : Activity() {
     /** Mantém o cursor ativo por cima do player do site quando não for possível usar o player nativo. */
     private fun enterWebFullscreenCursor(target: View) {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        bar.visibility = View.GONE
-        toolbar.visibility = View.GONE
+        topBar.visibility = View.GONE
         menuPanel.visibility = View.GONE
         cursor.targetView = target
         cursor.visibility = View.VISIBLE
@@ -720,16 +924,19 @@ class MainActivity : Activity() {
         cursor.targetView = wv
         cursor.visibility = View.VISIBLE
         cursor.bringToFront()
-        bar.visibility = View.VISIBLE
-        bar.bringToFront()
+        updateTopBar()
     }
 
-    private fun buildToolbar(): LinearLayout {
-        val box = LinearLayout(this).apply {
+    private fun buildTopBar(): LinearLayout {
+        val barContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF0A1326.toInt())
+        }
+
+        val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = pillBg(0xF2162038.toInt(), 0xFF3DDC84.toInt())
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(10), dp(7), dp(10), dp(7))
         }
 
         fun navBtn(label: String, onClick: () -> Unit) = Button(this).apply {
@@ -739,37 +946,61 @@ class MainActivity : Activity() {
             isAllCaps = false
             isFocusable = true
             isFocusableInTouchMode = false
-            background = pillBg(0xFF243252.toInt(), 0x44FFFFFF)
+            background = pillBg(0xFF162442.toInt(), 0x33FFFFFF, radiusDp = 9)
             setPadding(dp(11), dp(6), dp(11), dp(6))
-            minWidth = 0; minimumWidth = 0
+            minWidth = dp(38); minimumWidth = dp(38)
+            minHeight = dp(38); minimumHeight = dp(38)
             setOnFocusChangeListener { v, has ->
                 v.background = pillBg(
-                    if (has) 0xFF2F4575.toInt() else 0xFF243252.toInt(),
-                    if (has) 0xFF3DDC84.toInt() else 0x44FFFFFF
+                    if (has) 0xFF1F3866.toInt() else 0xFF162442.toInt(),
+                    if (has) 0xFF22D3EE.toInt() else 0x33FFFFFF,
+                    radiusDp = 9,
+                    strokeDp = if (has) 2 else 1
                 )
             }
             setOnClickListener { onClick() }
         }
 
-        val btnBack = navBtn("←") { hideToolbar(); if (wv.canGoBack()) wv.goBack() }
-        val btnFwd = navBtn("→") { hideToolbar(); if (wv.canGoForward()) wv.goForward() }
-        val btnReload = navBtn("↻") { hideToolbar(); wv.reload() }
-        val btnHome = navBtn("⌂") { hideToolbar(); wv.loadUrl(HOME_URL) }
+        btnBack = navBtn("←") { if (wv.canGoBack()) wv.goBack() }
+        btnFwd = navBtn("→") { if (wv.canGoForward()) wv.goForward() }
+        val btnReload = navBtn("↻") { wv.reload() }
+        val btnHome = navBtn("⌂") { leaveTopBarFocus(); wv.loadUrl(HOME_URL) }
+
+        urlBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = pillBg(0xFF0E1A33.toInt(), 0x4438BDF8, radiusDp = 20)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+        }
+
+        lockIcon = TextView(this).apply {
+            text = "🔒"
+            textSize = 13f
+            setTextColor(0xFF3DDC84.toInt())
+            setPadding(0, 0, dp(8), 0)
+            isFocusable = false
+        }
 
         input = EditText(this).apply {
             setSingleLine(true)
-            hint = "OK para digitar URL ou buscar..."
-            setHintTextColor(0xFF8892A6.toInt())
+            hint = "Pesquisar ou digitar um endereço..."
+            setHintTextColor(0xFF7D8AA4.toInt())
             setTextColor(Color.WHITE)
-            textSize = 15f
+            textSize = 14f
+            setBackgroundColor(Color.TRANSPARENT)
             setSelectAllOnFocus(true)
             showSoftInputOnFocus = false
             imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            background = pillBg(0xFF0B1120.toInt(), 0x663DDC84)
-            setPadding(dp(14), dp(9), dp(14), dp(9))
-            setOnFocusChangeListener { v, has ->
-                v.background = pillBg(0xFF0B1120.toInt(), if (has) 0xFF3DDC84.toInt() else 0x44FFFFFF)
+            setPadding(0, dp(4), 0, dp(4))
+            setOnFocusChangeListener { _, has ->
+                urlBox.background = pillBg(
+                    0xFF0E1A33.toInt(),
+                    if (has) 0xFF22D3EE.toInt() else 0x4438BDF8,
+                    radiusDp = 20,
+                    strokeDp = if (has) 2 else 1
+                )
+                if (has) selectAll()
             }
             setOnClickListener {
                 val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
@@ -784,7 +1015,8 @@ class MainActivity : Activity() {
             }
         }
 
-        val btnGo = navBtn("Ir") { go(input.text.toString()) }
+        urlBox.addView(lockIcon, LinearLayout.LayoutParams(-2, -2))
+        urlBox.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
 
         favBtn = navBtn("☆") {
             val u = wv.url ?: currentUrl
@@ -792,8 +1024,8 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Abra um site antes de favoritar", Toast.LENGTH_SHORT).show()
                 return@navBtn
             }
-            val added = Favorites.toggle(this, wv.title ?: currentTitle, u)
-            updateBarAndStar()
+            val added = Favorites.toggle(this, wv.title ?: currentTitle, u, activeFavicon())
+            updateTopBar()
             Toast.makeText(
                 this,
                 if (added) "Adicionado aos favoritos" else "Removido dos favoritos",
@@ -801,20 +1033,21 @@ class MainActivity : Activity() {
             ).show()
         }
 
-        val btnMenu = navBtn("☰") { hideToolbar(); showMenu(0) }
-        val btnClose = navBtn("✕") { hideToolbar() }
+        val btnMenu = navBtn("☰") { leaveTopBarFocus(); showMenu(0) }
 
-        val gap = dp(5)
-        box.addView(btnBack, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
-        box.addView(btnFwd, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
-        box.addView(btnReload, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
-        box.addView(btnHome, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
-        box.addView(input, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
-        box.addView(btnGo, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
-        box.addView(favBtn, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
-        box.addView(btnMenu, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
-        box.addView(btnClose, LinearLayout.LayoutParams(-2, -2))
-        return box
+        val gap = dp(6)
+        row.addView(btnBack, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
+        row.addView(btnFwd, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
+        row.addView(btnReload, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
+        row.addView(btnHome, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
+        row.addView(urlBox, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(10) })
+        row.addView(favBtn, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = gap })
+        row.addView(btnMenu, LinearLayout.LayoutParams(-2, -2))
+
+        val divider = View(this).apply { setBackgroundColor(0x26FFFFFF) }
+        barContainer.addView(row, LinearLayout.LayoutParams(-1, -2))
+        barContainer.addView(divider, LinearLayout.LayoutParams(-1, dp(1)))
+        return barContainer
     }
 
     private fun buildMenuPanel(): FrameLayout {
@@ -827,7 +1060,7 @@ class MainActivity : Activity() {
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = pillBg(0xFF0F172A.toInt(), 0xFF3DDC84.toInt())
+            background = pillBg(0xFF0D182E.toInt(), 0xFF22D3EE.toInt(), radiusDp = 14)
             setPadding(dp(16), dp(16), dp(16), dp(16))
             isClickable = true
         }
@@ -852,12 +1085,12 @@ class MainActivity : Activity() {
 
         tabHistBtn = tabBtn("Histórico") { activeMenuTab = 0; renderMenuContent() }
         tabCleanBtn = tabBtn("Limpeza") { activeMenuTab = 1; renderMenuContent() }
-        tabSettingsBtn = tabBtn("Ajustes") { activeMenuTab = 2; renderMenuContent() }
+        tabSettingsBtn = tabBtn("Configurações") { activeMenuTab = 2; renderMenuContent() }
         val btnCloseMenu = tabBtn("✕") { hideMenu() }.apply {
-            background = pillBg(0xFF243252.toInt(), 0x44FFFFFF)
+            background = pillBg(0xFF1E293B.toInt(), 0x44FFFFFF)
             setOnFocusChangeListener { v, has ->
                 v.background = pillBg(
-                    if (has) 0xFFEF4444.toInt() else 0xFF243252.toInt(),
+                    if (has) 0xFFEF4444.toInt() else 0xFF1E293B.toInt(),
                     if (has) 0xFFFFFFFF.toInt() else 0x44FFFFFF
                 )
             }
@@ -893,17 +1126,17 @@ class MainActivity : Activity() {
             val focused = btn.hasFocus()
             btn.background = pillBg(
                 when {
-                    active -> 0xFF1F3B34.toInt()
-                    focused -> 0xFF2F4575.toInt()
-                    else -> 0xFF1E293B.toInt()
+                    active -> 0xFF0E4A7A.toInt()
+                    focused -> 0xFF233963.toInt()
+                    else -> 0xFF162442.toInt()
                 },
                 when {
-                    focused -> 0xFF3DDC84.toInt()
-                    active -> 0xAA3DDC84.toInt()
+                    focused -> 0xFF22D3EE.toInt()
+                    active -> 0xAA38BDF8.toInt()
                     else -> 0x33FFFFFF
                 }
             )
-            btn.setTextColor(if (active) 0xFF3DDC84.toInt() else Color.WHITE)
+            btn.setTextColor(if (active) 0xFF7DD3FC.toInt() else Color.WHITE)
         }
     }
 
@@ -914,15 +1147,15 @@ class MainActivity : Activity() {
             textSize = 14f
             isAllCaps = false
             gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
-            setTextColor(if (accent) 0xFF3DDC84.toInt() else Color.WHITE)
+            setTextColor(if (accent) 0xFF38BDF8.toInt() else Color.WHITE)
             isFocusable = true
             isFocusableInTouchMode = false
             setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = pillBg(0xFF16223C.toInt(), 0x33FFFFFF)
+            background = pillBg(0xFF13213D.toInt(), 0x33FFFFFF)
             setOnFocusChangeListener { v, has ->
                 v.background = pillBg(
-                    if (has) 0xFF24365C.toInt() else 0xFF16223C.toInt(),
-                    if (has) 0xFF3DDC84.toInt() else 0x33FFFFFF
+                    if (has) 0xFF1D3563.toInt() else 0xFF13213D.toInt(),
+                    if (has) 0xFF22D3EE.toInt() else 0x33FFFFFF
                 )
             }
             setOnClickListener { onClick() }
@@ -947,7 +1180,7 @@ class MainActivity : Activity() {
                     })
                 } else {
                     menuList.addView(
-                        menuItemButton("🗑  Limpar todo o histórico", accent = true) {
+                        menuItemButton("Limpar todo o histórico", accent = true) {
                             HistoryStore.clear(this)
                             wv.clearHistory()
                             Toast.makeText(this, "Histórico limpo", Toast.LENGTH_SHORT).show()
@@ -1053,7 +1286,7 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
                 )
                 menuList.addView(
-                    menuItemButton("Ir para Página Inicial", "Abre seus favoritos e busca") {
+                    menuItemButton("Ir para Página Inicial", "Abre o painel principal com favoritos e histórico") {
                         hideMenu()
                         wv.loadUrl(HOME_URL)
                     },
@@ -1065,7 +1298,6 @@ class MainActivity : Activity() {
 
     private fun showMenu(tab: Int) {
         cursor.stopAll()
-        toolbar.visibility = View.GONE
         activeMenuTab = tab
         menuPanel.visibility = View.VISIBLE
         menuPanel.bringToFront()
@@ -1079,27 +1311,41 @@ class MainActivity : Activity() {
 
     private fun hideMenu() {
         menuPanel.visibility = View.GONE
-        if (video == null && !pseudoVideo) {
-            bar.visibility = View.VISIBLE
-            bar.bringToFront()
-        }
+        updateTopBar()
+        wv.requestFocus()
     }
 
-    private fun pillBg(fill: Int, stroke: Int) = GradientDrawable().apply {
+    private fun pillBg(fill: Int, stroke: Int, radiusDp: Int = 10, strokeDp: Int = 1) = GradientDrawable().apply {
         setColor(fill)
-        cornerRadius = dp(10).toFloat()
-        setStroke(dp(1), stroke)
+        cornerRadius = dp(radiusDp).toFloat()
+        setStroke(dp(strokeDp), stroke)
     }
 
-    private fun updateBarAndStar() {
+    private fun updateTopBar() {
         val u = currentUrl
         val isHome = u.isEmpty() || u.startsWith("file:")
-        val isFav = !isHome && Favorites.has(this, u)
-        bar.text = if (isHome) "TV Browser  •  ↑ no topo ou MENU" else "${if (isFav) "★ " else ""}${short(u)}"
-        if (::favBtn.isInitialized) {
-            favBtn.text = if (isFav) "★" else "☆"
-            favBtn.setTextColor(if (isFav) 0xFFFFD54F.toInt() else Color.WHITE)
+        val inFullscreen = video != null || pseudoVideo
+        if (isHome || inFullscreen) {
+            topBar.visibility = View.GONE
+            if (isHome) leaveTopBarFocus()
+            return
         }
+
+        topBar.visibility = View.VISIBLE
+        val isHttps = u.startsWith("https://", true)
+        lockIcon.text = if (isHttps) "🔒" else "⚠"
+        lockIcon.setTextColor(if (isHttps) 0xFF3DDC84.toInt() else 0xFFF59E0B.toInt())
+
+        if (!input.hasFocus()) {
+            input.setText(u)
+        }
+
+        val isFav = Favorites.has(this, u)
+        favBtn.text = if (isFav) "★" else "☆"
+        favBtn.setTextColor(if (isFav) 0xFFFFD54F.toInt() else Color.WHITE)
+
+        btnBack.alpha = if (wv.canGoBack()) 1f else 0.45f
+        btnFwd.alpha = if (wv.canGoForward()) 1f else 0.45f
     }
 
     private fun openVideo(url: String): Boolean {
@@ -1177,18 +1423,13 @@ class MainActivity : Activity() {
         val url = if (t.contains('.') && !t.contains(' '))
             (if (t.startsWith("http://") || t.startsWith("https://")) t else "https://$t")
         else "https://www.google.com/search?q=${Uri.encode(t)}"
-        hideToolbar()
+        leaveTopBarFocus()
         wv.loadUrl(url)
     }
 
-    private fun showToolbar(openKeyboard: Boolean) {
+    private fun focusUrlInput(openKeyboard: Boolean) {
         cursor.stopAll()
-        menuPanel.visibility = View.GONE
-        updateBarAndStar()
-        toolbar.visibility = View.VISIBLE
-        bar.visibility = View.GONE
-        val u = wv.url
-        input.setText(if (u == null || u.startsWith("file:")) "" else u)
+        if (topBar.visibility != View.VISIBLE) return
         input.requestFocus()
         input.selectAll()
         if (openKeyboard) {
@@ -1197,12 +1438,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun hideToolbar() {
+    private fun leaveTopBarFocus() {
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(input.windowToken, 0)
-        toolbar.visibility = View.GONE
-        if (video == null && !pseudoVideo && menuPanel.visibility != View.VISIBLE) bar.visibility = View.VISIBLE
         input.clearFocus()
+        topBar.clearFocus()
+        wv.requestFocus()
+        topBarCooldownUntil = System.currentTimeMillis() + 650L
+        if (!currentUrl.startsWith("file:") && currentUrl.isNotBlank()) {
+            input.setText(currentUrl)
+        }
     }
 
     private fun exitPseudoVideo() {
@@ -1235,20 +1480,30 @@ class MainActivity : Activity() {
             return super.dispatchKeyEvent(event)
         }
 
-        if (toolbar.visibility == View.VISIBLE) {
+        if (topBar.visibility == View.VISIBLE && topBar.hasFocus()) {
             if (down) {
                 when (code) {
-                    KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_DPAD_DOWN,
-                    KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SEARCH -> {
-                        hideToolbar()
+                    KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        leaveTopBarFocus()
                         return true
+                    }
+                    KeyEvent.KEYCODE_MENU -> {
+                        leaveTopBarFocus()
+                        showMenu(0)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER -> {
+                        if (input.hasFocus()) {
+                            val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                            imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+                            return true
+                        }
                     }
                 }
             }
             return super.dispatchKeyEvent(event)
         }
 
-        // Navegação normal e tela cheia do player da página: cursor sempre ativo!
         when (code) {
             KeyEvent.KEYCODE_DPAD_UP -> {
                 if (down && event.repeatCount == 0) cursor.startMove(CursorView.UP)
@@ -1295,7 +1550,13 @@ class MainActivity : Activity() {
                 return true
             }
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SEARCH, KeyEvent.KEYCODE_BOOKMARK -> {
-                if (down && video == null && !pseudoVideo) showToolbar(openKeyboard = true)
+                if (down && video == null && !pseudoVideo) {
+                    if (topBar.visibility == View.VISIBLE) {
+                        focusUrlInput(openKeyboard = true)
+                    } else {
+                        showMenu(0)
+                    }
+                }
                 return true
             }
             KeyEvent.KEYCODE_BACK -> {
@@ -1326,6 +1587,10 @@ class MainActivity : Activity() {
             applyCosmetics(currentUrl)
             probeGeneric(currentUrl)
         }
+        if (currentUrl.startsWith("file:")) {
+            wv.evaluateJavascript("renderAll&&renderAll()", null)
+        }
+        updateTopBar()
     }
 
     override fun onPause() {
