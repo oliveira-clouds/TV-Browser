@@ -3,16 +3,15 @@ package com.tvbrowser
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.View
 import android.widget.Button
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 
 /**
- * Teclado virtual compacto e leve para Android TV:
- * - Visual escuro translúcido com foco ciano e botão azul de confirmação (→)
- * - Alternância de maiúsculas (⇧) e símbolos/atalhos web (?123)
+ * Teclado virtual compacto para Android TV com faixa de autocomplete acima das teclas.
  */
 class TvKeyboardView(ctx: Context) : LinearLayout(ctx) {
 
@@ -20,11 +19,15 @@ class TvKeyboardView(ctx: Context) : LinearLayout(ctx) {
     var onBackspace: (() -> Unit)? = null
     var onMoveCursor: ((Int) -> Unit)? = null
     var onSubmit: (() -> Unit)? = null
+    var onSuggestion: ((String) -> Unit)? = null
     var onClose: (() -> Unit)? = null
 
     private var shift = false
     private var symbols = false
     private var defaultFocusBtn: Button? = null
+    private val suggestionRow: LinearLayout
+    private val suggestionScroll: HorizontalScrollView
+    private val keysContainer: LinearLayout
 
     private data class KeySpec(
         val label: String,
@@ -48,10 +51,65 @@ class TvKeyboardView(ctx: Context) : LinearLayout(ctx) {
     init {
         orientation = VERTICAL
         isClickable = true
-        setPadding(dp(10), dp(10), dp(10), dp(10))
+        setPadding(dp(10), dp(8), dp(10), dp(10))
         background = panelBg()
         elevation = dp(12).toFloat()
+
+        suggestionRow = LinearLayout(ctx).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        suggestionScroll = HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = false
+            addView(suggestionRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        }
+        keysContainer = LinearLayout(ctx).apply {
+            orientation = VERTICAL
+        }
+
+        addView(suggestionScroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(34)).apply {
+            bottomMargin = dp(6)
+        })
+        addView(keysContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
         renderKeys()
+    }
+
+    fun setSuggestions(items: List<String>) {
+        suggestionRow.removeAllViews()
+        if (items.isEmpty()) {
+            suggestionScroll.visibility = GONE
+            return
+        }
+        suggestionScroll.visibility = VISIBLE
+        val gap = dp(6)
+        items.forEachIndexed { idx, textVal ->
+            val chip = Button(context).apply {
+                text = textVal
+                isAllCaps = false
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                maxWidth = dp(168)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextColor(0xFFE2E8F0.toInt())
+                isFocusable = true
+                isFocusableInTouchMode = false
+                setPadding(dp(11), dp(2), dp(11), dp(2))
+                minWidth = 0; minimumWidth = 0
+                minHeight = 0; minimumHeight = 0
+                background = chipBg(focused = false)
+                setOnFocusChangeListener { v, has ->
+                    v.background = chipBg(focused = has)
+                    setTextColor(if (has) Color.WHITE else 0xFFE2E8F0.toInt())
+                }
+                setOnClickListener { onSuggestion?.invoke(textVal) }
+            }
+            val lp = LayoutParams(LayoutParams.WRAP_CONTENT, dp(30))
+            if (idx < items.lastIndex) lp.rightMargin = gap
+            suggestionRow.addView(chip, lp)
+        }
+        suggestionScroll.scrollTo(0, 0)
     }
 
     fun resetAndFocus() {
@@ -60,11 +118,11 @@ class TvKeyboardView(ctx: Context) : LinearLayout(ctx) {
             shift = false
             renderKeys()
         }
-        post { (defaultFocusBtn ?: getChildAt(0))?.requestFocus() }
+        post { (defaultFocusBtn ?: keysContainer.getChildAt(0))?.requestFocus() }
     }
 
     private fun renderKeys() {
-        removeAllViews()
+        keysContainer.removeAllViews()
         defaultFocusBtn = null
 
         val rows: List<List<KeySpec>> = if (symbols) {
@@ -84,9 +142,9 @@ class TvKeyboardView(ctx: Context) : LinearLayout(ctx) {
                 listOf(
                     KeySpec("✕", weight = 1.2f, kind = KIND_CLOSE),
                     KeySpec("<", weight = 1.0f, kind = KIND_LEFT),
-                    KeySpec("␣", " ", weight = 3.6f, kind = KIND_SPACE),
+                    KeySpec("␣", " ", weight = 3.2f, kind = KIND_SPACE),
                     KeySpec(">", weight = 1.0f, kind = KIND_RIGHT),
-                    KeySpec("→", weight = 1.8f, kind = KIND_SUBMIT)
+                    KeySpec("Ir →", weight = 2.1f, kind = KIND_SUBMIT)
                 )
             )
         } else {
@@ -110,9 +168,9 @@ class TvKeyboardView(ctx: Context) : LinearLayout(ctx) {
                 listOf(
                     KeySpec("?123", weight = 1.3f, kind = KIND_SYMBOLS),
                     KeySpec("<", weight = 1.0f, kind = KIND_LEFT),
-                    KeySpec("␣", " ", weight = 3.5f, kind = KIND_SPACE),
+                    KeySpec("␣", " ", weight = 3.1f, kind = KIND_SPACE),
                     KeySpec(">", weight = 1.0f, kind = KIND_RIGHT),
-                    KeySpec("→", weight = 1.8f, kind = KIND_SUBMIT)
+                    KeySpec("Ir →", weight = 2.1f, kind = KIND_SUBMIT)
                 )
             )
         }
@@ -130,13 +188,13 @@ class TvKeyboardView(ctx: Context) : LinearLayout(ctx) {
                 if (rIdx == 2 && kIdx == 4) {
                     defaultFocusBtn = btn
                 }
-                val lp = LayoutParams(0, dp(38), spec.weight)
+                val lp = LayoutParams(0, dp(36), spec.weight)
                 if (kIdx < rowKeys.lastIndex) lp.rightMargin = keyGap
                 rowView.addView(btn, lp)
             }
             val rowLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
             if (rIdx < rows.lastIndex) rowLp.bottomMargin = rowGap
-            addView(rowView, rowLp)
+            keysContainer.addView(rowView, rowLp)
         }
     }
 
@@ -145,7 +203,7 @@ class TvKeyboardView(ctx: Context) : LinearLayout(ctx) {
         isAllCaps = false
         setTextSize(
             TypedValue.COMPLEX_UNIT_SP,
-            if (spec.value.length > 2) 11.5f else 14f
+            if (spec.kind == KIND_SUBMIT) 13f else if (spec.value.length > 2) 11.5f else 14f
         )
         setTextColor(Color.WHITE)
         isFocusable = true
@@ -184,7 +242,7 @@ class TvKeyboardView(ctx: Context) : LinearLayout(ctx) {
                 KIND_SYMBOLS -> {
                     symbols = !symbols
                     renderKeys()
-                    post { (getChildAt(0) as? LinearLayout)?.getChildAt(0)?.requestFocus() }
+                    post { (keysContainer.getChildAt(0) as? LinearLayout)?.getChildAt(0)?.requestFocus() }
                 }
             }
         }
@@ -194,6 +252,12 @@ class TvKeyboardView(ctx: Context) : LinearLayout(ctx) {
         setColor(0xF20A1326.toInt())
         cornerRadius = dp(16).toFloat()
         setStroke(dp(1), 0x5538BDF8)
+    }
+
+    private fun chipBg(focused: Boolean) = GradientDrawable().apply {
+        setColor(if (focused) 0xFF1F4582.toInt() else 0xFF132240.toInt())
+        cornerRadius = dp(16).toFloat()
+        setStroke(dp(if (focused) 2 else 1), if (focused) 0xFF22D3EE.toInt() else 0x4438BDF8)
     }
 
     private fun keyBg(kind: Int, focused: Boolean): GradientDrawable {

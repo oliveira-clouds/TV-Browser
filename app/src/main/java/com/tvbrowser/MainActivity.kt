@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.text.Editable
 import android.text.InputType
 import android.util.Base64
 import android.view.Gravity
@@ -58,6 +59,7 @@ private val STREAM_EXT = Regex("\\.(m3u8|mpd|mp4|mkv|webm)([?#].*)?$", RegexOpti
 private val SEGMENT_OR_STATIC = Regex("\\.(ts|m4s|aac|vtt|srt|js|mjs|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|json|xml|html?)([?#].*)?$", RegexOption.IGNORE_CASE)
 private val CANDIDATE_HINT = Regex("(m3u8|mpd|hls|dash|manifest|master|playlist|stream|live|vod|chunklist)", RegexOption.IGNORE_CASE)
 private val KNOWN_AD_HOST_OR_PATH = Regex("(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google|popads\\.net|popcash\\.net|propellerads|exoclick|juicyads|trafficjunky|adsterra|monetag|taboola\\.com|outbrain\\.com|/pagead/|/vast|/vmap)", RegexOption.IGNORE_CASE)
+private val EMPTY_BYTES = ByteArray(0)
 private const val HOME_URL = "file:///android_asset/home.html"
 private const val DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
@@ -83,6 +85,7 @@ private object BrowserPrefs {
     private const val KEY_ADBLOCK = "adblock_enabled"
     private const val KEY_NATIVE_PLAYER = "native_player_enabled"
     private const val KEY_DESKTOP = "desktop_mode"
+    val ioExecutor = Executors.newSingleThreadExecutor()
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
@@ -96,69 +99,151 @@ private object BrowserPrefs {
     fun setDesktopMode(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean(KEY_DESKTOP, v).apply()
 }
 
+private object IconStore {
+    private const val PREF = "tvb_prefs"
+    private const val KEY = "host_icons"
+    private const val MAX_HOSTS = 50
+    private val map = linkedMapOf<String, String>()
+    private var loaded = false
+
+    private fun hostOf(url: String): String =
+        runCatching { Uri.parse(url).host?.lowercase()?.removePrefix("www.") ?: "" }.getOrDefault("")
+
+    @Synchronized
+    private fun ensureLoaded(ctx: Context) {
+        if (loaded) return
+        loaded = true
+        val raw = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY, null) ?: return
+        runCatching {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k)
+                if (v.isNotBlank()) map[k] = v
+            }
+        }
+    }
+
+    @Synchronized
+    fun get(ctx: Context, url: String): String {
+        ensureLoaded(ctx)
+        val h = hostOf(url)
+        return if (h.isNotEmpty()) map[h].orEmpty() else ""
+    }
+
+    @Synchronized
+    fun put(ctx: Context, url: String, icon: String) {
+        if (icon.isBlank()) return
+        val h = hostOf(url)
+        if (h.isEmpty()) return
+        ensureLoaded(ctx)
+        if (map[h] == icon) return
+        map.remove(h)
+        map[h] = icon
+        while (map.size > MAX_HOSTS) {
+            val firstKey = map.keys.firstOrNull() ?: break
+            map.remove(firstKey)
+        }
+        val snapshot = JSONObject(map as Map<*, *>).toString()
+        val appCtx = ctx.applicationContext
+        BrowserPrefs.ioExecutor.execute {
+            appCtx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, snapshot).apply()
+        }
+    }
+}
+
+private data class HistItem(val title: String, val url: String, val ts: Long)
+
 private object HistoryStore {
     private const val PREF = "tvb_prefs"
     private const val KEY = "history"
     private const val MAX_ITEMS = 60
+    private val items = ArrayList<HistItem>()
+    private var loaded = false
 
-    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-
-    fun list(ctx: Context): JSONArray {
-        val raw = prefs(ctx).getString(KEY, null) ?: return JSONArray()
-        return try { JSONArray(raw) } catch (_: Throwable) { JSONArray() }
-    }
-
-    fun add(ctx: Context, title: String, url: String, icon: String = "") {
-        if (!url.startsWith("http", true)) return
-        val cleanUrl = url.trim()
-        val cleanTitle = title.trim().ifEmpty { cleanUrl.substringAfter("://").substringBefore('/') }
-        val arr = list(ctx)
-        var existingIcon = icon
-        if (existingIcon.isBlank()) {
+    @Synchronized
+    private fun ensureLoaded(ctx: Context) {
+        if (loaded) return
+        loaded = true
+        val raw = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY, null) ?: return
+        runCatching {
+            val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
-                val it = arr.optJSONObject(i) ?: continue
-                if (it.optString("url") == cleanUrl) {
-                    existingIcon = it.optString("icon")
-                    break
+                val o = arr.optJSONObject(i) ?: continue
+                val u = o.optString("url")
+                if (u.startsWith("http", true)) {
+                    items.add(HistItem(o.optString("title"), u, o.optLong("ts")))
+                    val legacyIcon = o.optString("icon")
+                    if (legacyIcon.isNotBlank()) IconStore.put(ctx, u, legacyIcon)
                 }
             }
         }
-        val out = JSONArray()
-        out.put(
-            JSONObject()
-                .put("title", cleanTitle)
-                .put("url", cleanUrl)
-                .put("ts", System.currentTimeMillis())
-                .put("icon", existingIcon)
-        )
-        for (i in 0 until arr.length()) {
-            if (out.length() >= MAX_ITEMS) break
-            val item = arr.optJSONObject(i) ?: continue
-            if (item.optString("url") != cleanUrl) {
-                out.put(item)
-            }
-        }
-        prefs(ctx).edit().putString(KEY, out.toString()).apply()
     }
 
-    fun updateIcon(ctx: Context, url: String, icon: String) {
-        if (icon.isBlank() || !url.startsWith("http", true)) return
-        val arr = list(ctx)
-        var changed = false
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            if (item.optString("url") == url && item.optString("icon") != icon) {
-                item.put("icon", icon)
-                changed = true
-            }
-        }
-        if (changed) prefs(ctx).edit().putString(KEY, arr.toString()).apply()
+    @Synchronized
+    fun snapshot(ctx: Context): List<HistItem> {
+        ensureLoaded(ctx)
+        return items.toList()
     }
 
+    @Synchronized
+    fun list(ctx: Context): JSONArray {
+        ensureLoaded(ctx)
+        val arr = JSONArray()
+        for (it in items) {
+            arr.put(
+                JSONObject()
+                    .put("title", it.title)
+                    .put("url", it.url)
+                    .put("ts", it.ts)
+                    .put("icon", IconStore.get(ctx, it.url))
+            )
+        }
+        return arr
+    }
+
+    @Synchronized
+    fun add(ctx: Context, title: String, url: String) {
+        if (!url.startsWith("http", true)) return
+        ensureLoaded(ctx)
+        val cleanUrl = url.trim()
+        val cleanTitle = title.trim().ifEmpty { cleanUrl.substringAfter("://").substringBefore('/') }
+        val now = System.currentTimeMillis()
+        val first = items.firstOrNull()
+        if (first != null && first.url == cleanUrl && first.title == cleanTitle && now - first.ts < 8000L) {
+            return
+        }
+        items.removeAll { it.url == cleanUrl }
+        items.add(0, HistItem(cleanTitle, cleanUrl, now))
+        while (items.size > MAX_ITEMS) items.removeAt(items.lastIndex)
+        persistAsync(ctx)
+    }
+
+    @Synchronized
     fun clear(ctx: Context) {
-        prefs(ctx).edit().remove(KEY).apply()
+        ensureLoaded(ctx)
+        items.clear()
+        val appCtx = ctx.applicationContext
+        BrowserPrefs.ioExecutor.execute {
+            appCtx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().remove(KEY).apply()
+        }
+    }
+
+    private fun persistAsync(ctx: Context) {
+        val arr = JSONArray()
+        for (it in items) {
+            arr.put(JSONObject().put("title", it.title).put("url", it.url).put("ts", it.ts))
+        }
+        val json = arr.toString()
+        val appCtx = ctx.applicationContext
+        BrowserPrefs.ioExecutor.execute {
+            appCtx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, json).apply()
+        }
     }
 }
+
+private data class FavItem(val title: String, val url: String)
 
 private object Favorites {
     private const val PREF = "tvb_prefs"
@@ -173,71 +258,97 @@ private object Favorites {
         "G1" to "https://g1.globo.com",
         "Mercado Livre" to "https://www.mercadolivre.com.br"
     )
+    private val items = ArrayList<FavItem>()
+    private var loaded = false
 
-    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-
-    fun list(ctx: Context): JSONArray {
-        val p = prefs(ctx)
+    @Synchronized
+    private fun ensureLoaded(ctx: Context) {
+        if (loaded) return
+        loaded = true
+        val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
         val raw = p.getString(KEY, null)
         if (raw == null) {
-            val arr = JSONArray()
-            DEFAULTS.forEach { (t, u) -> arr.put(JSONObject().put("title", t).put("url", u).put("icon", "")) }
-            p.edit().putString(KEY, arr.toString()).apply()
-            return arr
+            DEFAULTS.forEach { (t, u) -> items.add(FavItem(t, u)) }
+            persistAsync(ctx)
+            return
         }
-        return try { JSONArray(raw) } catch (_: Throwable) { JSONArray() }
-    }
-
-    fun has(ctx: Context, url: String): Boolean {
-        val norm = norm(url)
-        val arr = list(ctx)
-        for (i in 0 until arr.length()) {
-            if (norm(arr.optJSONObject(i)?.optString("url") ?: "") == norm) return true
-        }
-        return false
-    }
-
-    fun toggle(ctx: Context, title: String, url: String, icon: String = ""): Boolean {
-        val norm = norm(url)
-        val arr = list(ctx)
-        val out = JSONArray()
-        var removed = false
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            if (norm(item.optString("url")) == norm) removed = true else out.put(item)
-        }
-        if (!removed) {
-            val cleanTitle = title.trim().ifEmpty { url.substringAfter("://").substringBefore('/') }
-            out.put(JSONObject().put("title", cleanTitle).put("url", url).put("icon", icon))
-        }
-        prefs(ctx).edit().putString(KEY, out.toString()).apply()
-        return !removed
-    }
-
-    fun updateIcon(ctx: Context, url: String, icon: String) {
-        if (icon.isBlank() || !url.startsWith("http", true)) return
-        val norm = norm(url)
-        val arr = list(ctx)
-        var changed = false
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            if (norm(item.optString("url")) == norm && item.optString("icon") != icon) {
-                item.put("icon", icon)
-                changed = true
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val u = o.optString("url")
+                if (u.isNotBlank()) {
+                    items.add(FavItem(o.optString("title"), u))
+                    val legacyIcon = o.optString("icon")
+                    if (legacyIcon.isNotBlank()) IconStore.put(ctx, u, legacyIcon)
+                }
             }
         }
-        if (changed) prefs(ctx).edit().putString(KEY, arr.toString()).apply()
     }
 
-    fun remove(ctx: Context, url: String) {
-        val norm = norm(url)
-        val arr = list(ctx)
-        val out = JSONArray()
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            if (norm(item.optString("url")) != norm) out.put(item)
+    @Synchronized
+    fun snapshot(ctx: Context): List<FavItem> {
+        ensureLoaded(ctx)
+        return items.toList()
+    }
+
+    @Synchronized
+    fun list(ctx: Context): JSONArray {
+        ensureLoaded(ctx)
+        val arr = JSONArray()
+        for (it in items) {
+            arr.put(
+                JSONObject()
+                    .put("title", it.title)
+                    .put("url", it.url)
+                    .put("icon", IconStore.get(ctx, it.url))
+            )
         }
-        prefs(ctx).edit().putString(KEY, out.toString()).apply()
+        return arr
+    }
+
+    @Synchronized
+    fun has(ctx: Context, url: String): Boolean {
+        ensureLoaded(ctx)
+        val n = norm(url)
+        return items.any { norm(it.url) == n }
+    }
+
+    @Synchronized
+    fun toggle(ctx: Context, title: String, url: String, icon: String = ""): Boolean {
+        ensureLoaded(ctx)
+        val n = norm(url)
+        val idx = items.indexOfFirst { norm(it.url) == n }
+        return if (idx >= 0) {
+            items.removeAt(idx)
+            persistAsync(ctx)
+            false
+        } else {
+            val cleanTitle = title.trim().ifEmpty { url.substringAfter("://").substringBefore('/') }
+            items.add(FavItem(cleanTitle, url))
+            if (icon.isNotBlank()) IconStore.put(ctx, url, icon)
+            persistAsync(ctx)
+            true
+        }
+    }
+
+    @Synchronized
+    fun remove(ctx: Context, url: String) {
+        ensureLoaded(ctx)
+        val n = norm(url)
+        if (items.removeAll { norm(it.url) == n }) {
+            persistAsync(ctx)
+        }
+    }
+
+    private fun persistAsync(ctx: Context) {
+        val arr = JSONArray()
+        for (it in items) arr.put(JSONObject().put("title", it.title).put("url", it.url))
+        val json = arr.toString()
+        val appCtx = ctx.applicationContext
+        BrowserPrefs.ioExecutor.execute {
+            appCtx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, json).apply()
+        }
     }
 
     private fun norm(u: String) = u.trim().trimEnd('/')
@@ -291,6 +402,7 @@ class MainActivity : Activity() {
     @Volatile private var adblockEnabled = true
     @Volatile private var nativePlayerEnabled = true
     @Volatile private var desktopMode = false
+    @Volatile private var activeAutocompleteQuery = ""
 
     private var currentTitle = ""
     private var defaultUserAgent = ""
@@ -298,6 +410,10 @@ class MainActivity : Activity() {
 
     private val probedUrls = ConcurrentHashMap.newKeySet<String>()
     private val probeExecutor = Executors.newFixedThreadPool(2)
+    private val suggestCache = object : LinkedHashMap<String, List<String>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean = size > 50
+    }
+    private var suggestRunnable: Runnable? = null
     private val handler = Handler(Looper.getMainLooper())
     private val timeFmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
 
@@ -463,6 +579,9 @@ class MainActivity : Activity() {
             isFocusable = true
             isFocusableInTouchMode = true
             suppressSystemIme = isTvHardware
+            if (Build.VERSION.SDK_INT >= 26) {
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
         }
         cursor = CursorView(this)
 
@@ -475,6 +594,8 @@ class MainActivity : Activity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             useWideViewPort = true
             loadWithOverviewMode = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+            setGeolocationEnabled(false)
             if (Build.VERSION.SDK_INT >= 27) safeBrowsingEnabled = false
         }
         defaultUserAgent = wv.settings.userAgentString ?: ""
@@ -486,6 +607,7 @@ class MainActivity : Activity() {
         wv.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
                 val u = r.url.toString()
+                if (!u.startsWith("http", true)) return null
                 if (r.isForMainFrame) {
                     currentUrl = u
                     resetPageStreams()
@@ -495,9 +617,9 @@ class MainActivity : Activity() {
                 if (adblockEnabled &&
                     (Adblock.check(u, referer, Adblock.typeOf(u)) || KNOWN_AD_HOST_OR_PATH.containsMatchIn(u))
                 ) {
-                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(EMPTY_BYTES))
                 }
-                if (r.method.equals("GET", ignoreCase = true)) {
+                if (nativePlayerEnabled && r.method.equals("GET", ignoreCase = true)) {
                     inspectNetworkRequest(u, r.requestHeaders ?: emptyMap(), referer)
                 }
                 return null
@@ -519,7 +641,7 @@ class MainActivity : Activity() {
                 if (pseudoVideo) exitPseudoVideo()
                 hideTvKeyboard()
                 updateTopBar()
-                if (adblockEnabled) applyCosmetics(url)
+                if (adblockEnabled && url.startsWith("http", true)) applyCosmetics(url)
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
@@ -529,7 +651,7 @@ class MainActivity : Activity() {
                     currentTitle = view?.title ?: currentTitle
                     updateTopBar()
                     if (!isReload && url.startsWith("http", true) && !isAdNavigation(url)) {
-                        HistoryStore.add(this@MainActivity, currentTitle, url, activeFavicon())
+                        HistoryStore.add(this@MainActivity, currentTitle, url)
                     }
                 }
             }
@@ -537,15 +659,17 @@ class MainActivity : Activity() {
             override fun onPageFinished(v: WebView, url: String) {
                 currentTitle = v.title ?: ""
                 updateTopBar()
-                if (url.startsWith("http", true) && !isAdNavigation(url)) {
-                    HistoryStore.add(this@MainActivity, currentTitle, url, activeFavicon())
-                    extractPageFaviconUrl(url)
+                if (url.startsWith("http", true)) {
+                    if (!isAdNavigation(url)) {
+                        HistoryStore.add(this@MainActivity, currentTitle, url)
+                        extractPageFaviconUrl(url)
+                    }
+                    if (adblockEnabled) {
+                        applyCosmetics(url)
+                        probeGeneric(url)
+                    }
+                    installVideoWatcher()
                 }
-                if (adblockEnabled) {
-                    applyCosmetics(url)
-                    probeGeneric(url)
-                }
-                installVideoWatcher()
             }
         }
 
@@ -556,8 +680,7 @@ class MainActivity : Activity() {
                 val u = currentUrl
                 val fav = activeFavicon()
                 if (u.startsWith("http", true) && fav.isNotBlank()) {
-                    Favorites.updateIcon(this@MainActivity, u, fav)
-                    HistoryStore.updateIcon(this@MainActivity, u, fav)
+                    IconStore.put(this@MainActivity, u, fav)
                 }
             }
 
@@ -634,7 +757,7 @@ class MainActivity : Activity() {
         root.addView(browserColumn, FrameLayout.LayoutParams(-1, -1))
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
 
-        val kbWidth = dp(430).coerceAtMost((resources.displayMetrics.widthPixels * 0.62f).toInt())
+        val kbWidth = dp(436).coerceAtMost((resources.displayMetrics.widthPixels * 0.64f).toInt())
         root.addView(tvKeyboard, FrameLayout.LayoutParams(kbWidth, -2).apply {
             gravity = Gravity.BOTTOM or Gravity.END
             setMargins(dp(12), dp(12), dp(18), dp(18))
@@ -664,22 +787,30 @@ class MainActivity : Activity() {
 
     private fun buildTvKeyboard(): TvKeyboardView = TvKeyboardView(this).apply {
         onChar = { text ->
-            if (kbTargetWeb) sendWebInsert(text)
-            else editInputText { ed, start, end ->
-                ed.replace(start, end, text)
-                input.setSelection((start + text.length).coerceAtMost(ed.length))
+            if (kbTargetWeb) {
+                sendWebInsert(text)
+            } else {
+                editInputText { ed, start, end ->
+                    ed.replace(start, end, text)
+                    input.setSelection((start + text.length).coerceAtMost(ed.length))
+                }
+                requestAutocomplete(input.text.toString())
             }
         }
         onBackspace = {
-            if (kbTargetWeb) sendWebBackspace()
-            else editInputText { ed, start, end ->
-                if (start != end) {
-                    ed.delete(start, end)
-                    input.setSelection(start.coerceAtMost(ed.length))
-                } else if (start > 0) {
-                    ed.delete(start - 1, start)
-                    input.setSelection((start - 1).coerceAtMost(ed.length))
+            if (kbTargetWeb) {
+                sendWebBackspace()
+            } else {
+                editInputText { ed, start, end ->
+                    if (start != end) {
+                        ed.delete(start, end)
+                        input.setSelection(start.coerceAtMost(ed.length))
+                    } else if (start > 0) {
+                        ed.delete(start - 1, start)
+                        input.setSelection((start - 1).coerceAtMost(ed.length))
+                    }
                 }
+                requestAutocomplete(input.text.toString())
             }
         }
         onMoveCursor = { delta ->
@@ -688,6 +819,15 @@ class MainActivity : Activity() {
                 val len = input.text?.length ?: 0
                 val cur = input.selectionEnd.coerceIn(0, len)
                 input.setSelection((cur + delta).coerceIn(0, len))
+            }
+        }
+        onSuggestion = { chosen ->
+            if (kbTargetWeb) {
+                hideTvKeyboard()
+                sendWebSetAndSubmit(chosen)
+            } else {
+                hideTvKeyboard()
+                go(chosen)
             }
         }
         onSubmit = {
@@ -706,7 +846,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private inline fun editInputText(block: (android.text.Editable, Int, Int) -> Unit) {
+    private inline fun editInputText(block: (Editable, Int, Int) -> Unit) {
         val ed = input.text ?: return
         val s = input.selectionStart.coerceIn(0, ed.length)
         val e = input.selectionEnd.coerceIn(0, ed.length)
@@ -715,17 +855,23 @@ class MainActivity : Activity() {
         block(ed, start, end)
     }
 
-    private fun showTvKeyboard(forWeb: Boolean) {
+    private fun showTvKeyboard(forWeb: Boolean, initialQuery: String = "") {
         cursor.stopAll()
         kbTargetWeb = forWeb
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(window.decorView.windowToken, 0)
         tvKeyboard.visibility = View.VISIBLE
         tvKeyboard.bringToFront()
+        val seed = if (forWeb) initialQuery else {
+            val txt = input.text?.toString().orEmpty()
+            if (txt == currentUrl) "" else txt
+        }
+        requestAutocomplete(seed)
         tvKeyboard.resetAndFocus()
     }
 
     private fun hideTvKeyboard() {
+        suggestRunnable?.let { handler.removeCallbacks(it) }
         if (!::tvKeyboard.isInitialized || tvKeyboard.visibility != View.VISIBLE) return
         tvKeyboard.clearFocus()
         tvKeyboard.visibility = View.GONE
@@ -736,21 +882,136 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun requestAutocomplete(rawQuery: String) {
+        val q = rawQuery.trim()
+        activeAutocompleteQuery = q
+        val local = buildLocalSuggestions(q)
+        tvKeyboard.setSuggestions(local)
+
+        suggestRunnable?.let { handler.removeCallbacks(it) }
+        if (q.length < 2 || q.startsWith("http://", true) || q.startsWith("https://", true)) return
+
+        val cached = synchronized(suggestCache) { suggestCache[q.lowercase()] }
+        if (cached != null) {
+            tvKeyboard.setSuggestions(mergeSuggestions(local, cached))
+            return
+        }
+
+        val task = Runnable {
+            probeExecutor.execute {
+                val remote = fetchGoogleSuggestions(q)
+                if (remote.isEmpty()) return@execute
+                synchronized(suggestCache) { suggestCache[q.lowercase()] = remote }
+                handler.post {
+                    if (tvKeyboard.visibility == View.VISIBLE && activeAutocompleteQuery == q) {
+                        tvKeyboard.setSuggestions(mergeSuggestions(buildLocalSuggestions(q), remote))
+                    }
+                }
+            }
+        }
+        suggestRunnable = task
+        handler.postDelayed(task, 160L)
+    }
+
+    private fun buildLocalSuggestions(q: String): List<String> {
+        val out = LinkedHashSet<String>(6)
+        val ql = q.lowercase()
+        val favs = Favorites.snapshot(this)
+        val hist = HistoryStore.snapshot(this)
+
+        if (ql.isEmpty()) {
+            for (h in hist) {
+                val host = short(h.url)
+                if (host.isNotBlank()) out.add(host)
+                if (out.size >= 3) break
+            }
+            for (f in favs) {
+                val host = short(f.url)
+                if (host.isNotBlank()) out.add(host)
+                if (out.size >= 5) break
+            }
+            return out.toList()
+        }
+
+        for (f in favs) {
+            val host = short(f.url)
+            if (host.contains(ql, true) || f.title.contains(ql, true)) out.add(host)
+            if (out.size >= 3) break
+        }
+        for (h in hist) {
+            val host = short(h.url)
+            if (host.contains(ql, true) || h.title.contains(ql, true)) out.add(host)
+            if (out.size >= 4) break
+        }
+        if (!q.contains(' ') && !q.contains('.') && q.length >= 2) {
+            out.add("$q.com")
+            out.add("$q.com.br")
+        }
+        return out.take(5)
+    }
+
+    private fun mergeSuggestions(local: List<String>, remote: List<String>): List<String> {
+        val merged = LinkedHashSet<String>(6)
+        merged.addAll(local)
+        for (r in remote) {
+            merged.add(r)
+            if (merged.size >= 6) break
+        }
+        return merged.toList()
+    }
+
+    private fun fetchGoogleSuggestions(query: String): List<String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = "https://suggestqueries.google.com/complete/search?client=firefox&hl=pt-BR&q=${Uri.encode(query)}"
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1200
+                readTimeout = 1200
+                useCaches = false
+                setRequestProperty("User-Agent", userAgent.ifBlank { DESKTOP_UA })
+            }
+            if (conn.responseCode !in 200..299) return emptyList()
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val arr = JSONArray(body).optJSONArray(1) ?: return emptyList()
+            val res = ArrayList<String>(5)
+            for (i in 0 until minOf(arr.length(), 5)) {
+                val s = arr.optString(i).trim()
+                if (s.isNotEmpty()) res.add(s)
+            }
+            res
+        } catch (_: Throwable) {
+            emptyList()
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     private fun checkAndOpenTvKeyboardForWeb() {
         if (!shouldUseTvKeyboard() || video != null || pseudoVideo || menuPanel.visibility == View.VISIBLE) return
         wv.evaluateJavascript(
             "(function(){var a=document.activeElement;if(!a)return '';" +
                 "var t=(a.tagName||'').toUpperCase();" +
-                "if(t==='TEXTAREA'||a.isContentEditable)return '1';" +
-                "if(t==='INPUT'){var tp=(a.type||'text').toLowerCase();" +
-                "if(['button','submit','reset','checkbox','radio','file','image','range','color','hidden'].indexOf(tp)<0)return '1';}" +
-                "return ''})()"
+                "var ok=(t==='TEXTAREA'||a.isContentEditable);" +
+                "if(!ok&&t==='INPUT'){var tp=(a.type||'text').toLowerCase();" +
+                "ok=['button','submit','reset','checkbox','radio','file','image','range','color','hidden'].indexOf(tp)<0;}" +
+                "if(!ok){window.__tvbTarget=null;return '';}" +
+                "window.__tvbTarget=a;" +
+                "return String(a.isContentEditable?(a.textContent||''):(a.value||''));})()"
         ) { res ->
-            val raw = res?.let {
-                try { org.json.JSONTokener(it).nextValue() as? String } catch (_: Throwable) { null }
-            }.orEmpty()
-            if (raw == "1") {
-                showTvKeyboard(forWeb = true)
+            if (res == null || res == "null" || res == "\"\"") {
+                if (res == "\"\"") {
+                    // Verifica se realmente existe um alvo salvo (campo vazio) vs nenhum input focado
+                    wv.evaluateJavascript("window.__tvbTarget?'1':''") { has ->
+                        if (has == "\"1\"") showTvKeyboard(forWeb = true, initialQuery = "")
+                    }
+                }
+                return@evaluateJavascript
+            }
+            val currentVal = try {
+                org.json.JSONTokener(res).nextValue() as? String
+            } catch (_: Throwable) { null }
+            if (currentVal != null) {
+                showTvKeyboard(forWeb = true, initialQuery = currentVal)
             }
         }
     }
@@ -758,8 +1019,8 @@ class MainActivity : Activity() {
     private fun sendWebInsert(txt: String) {
         val q = JSONObject.quote(txt)
         wv.evaluateJavascript(
-            "(function(){var a=document.activeElement;if(!a)return;" +
-                "if(a.isContentEditable){document.execCommand('insertText',false,$q);return;}" +
+            "(function(){var a=window.__tvbTarget||document.activeElement;if(!a||!a.isConnected)return '';" +
+                "if(a.isContentEditable){a.focus();document.execCommand('insertText',false,$q);return String(a.textContent||'');}" +
                 "var s=typeof a.selectionStart==='number'?a.selectionStart:(a.value||'').length;" +
                 "var e=typeof a.selectionEnd==='number'?a.selectionEnd:s;" +
                 "var v=a.value||'';var nv=v.slice(0,s)+$q+v.slice(e);" +
@@ -767,14 +1028,21 @@ class MainActivity : Activity() {
                 "var d=Object.getOwnPropertyDescriptor(p,'value');" +
                 "if(d&&d.set)d.set.call(a,nv);else a.value=nv;" +
                 "var np=s+$q.length;try{a.setSelectionRange(np,np)}catch(ex){}" +
-                "a.dispatchEvent(new Event('input',{bubbles:true}));})()", null
-        )
+                "a.dispatchEvent(new Event('input',{bubbles:true}));return nv;})()"
+        ) { res ->
+            val v = res?.let {
+                try { org.json.JSONTokener(it).nextValue() as? String } catch (_: Throwable) { null }
+            }
+            if (v != null && tvKeyboard.visibility == View.VISIBLE && kbTargetWeb) {
+                requestAutocomplete(v)
+            }
+        }
     }
 
     private fun sendWebBackspace() {
         wv.evaluateJavascript(
-            "(function(){var a=document.activeElement;if(!a)return;" +
-                "if(a.isContentEditable){document.execCommand('delete',false,null);return;}" +
+            "(function(){var a=window.__tvbTarget||document.activeElement;if(!a||!a.isConnected)return '';" +
+                "if(a.isContentEditable){a.focus();document.execCommand('delete',false,null);return String(a.textContent||'');}" +
                 "var v=a.value||'';var s=typeof a.selectionStart==='number'?a.selectionStart:v.length;" +
                 "var e=typeof a.selectionEnd==='number'?a.selectionEnd:s;" +
                 "var nv=v,np=s;if(s!==e){nv=v.slice(0,s)+v.slice(e);np=s}else if(s>0){nv=v.slice(0,s-1)+v.slice(s);np=s-1}" +
@@ -782,28 +1050,57 @@ class MainActivity : Activity() {
                 "var d=Object.getOwnPropertyDescriptor(p,'value');" +
                 "if(d&&d.set)d.set.call(a,nv);else a.value=nv;" +
                 "try{a.setSelectionRange(np,np)}catch(ex){}" +
-                "a.dispatchEvent(new Event('input',{bubbles:true}));})()", null
-        )
+                "a.dispatchEvent(new Event('input',{bubbles:true}));return nv;})()"
+        ) { res ->
+            val v = res?.let {
+                try { org.json.JSONTokener(it).nextValue() as? String } catch (_: Throwable) { null }
+            }
+            if (v != null && tvKeyboard.visibility == View.VISIBLE && kbTargetWeb) {
+                requestAutocomplete(v)
+            }
+        }
     }
 
     private fun sendWebMoveCursor(delta: Int) {
         wv.evaluateJavascript(
-            "(function(){var a=document.activeElement;if(!a||typeof a.selectionEnd!=='number')return;" +
+            "(function(){var a=window.__tvbTarget||document.activeElement;if(!a||typeof a.selectionEnd!=='number')return;" +
                 "var l=(a.value||'').length;var p=Math.max(0,Math.min(l,a.selectionEnd+($delta)));" +
                 "try{a.setSelectionRange(p,p)}catch(ex){}})()", null
         )
     }
 
+    private fun sendWebSetAndSubmit(text: String) {
+        val q = JSONObject.quote(text)
+        wv.evaluateJavascript(
+            "(function(){var a=window.__tvbTarget||document.activeElement;if(!a||!a.isConnected)return;" +
+                "if(a.id==='q'&&window.TVB){TVB.navigate($q);return;}" +
+                "var p=a.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;" +
+                "var d=Object.getOwnPropertyDescriptor(p,'value');" +
+                "if(d&&d.set)d.set.call(a,$q);else a.value=$q;" +
+                "a.dispatchEvent(new Event('input',{bubbles:true}));" +
+                "window.__tvbSubmitTarget&&window.__tvbSubmitTarget(a);})()", null
+        )
+    }
+
     private fun sendWebSubmit() {
         wv.evaluateJavascript(
-            "(function(){var a=document.activeElement;if(!a)return;" +
+            "(function(){var a=window.__tvbTarget||document.activeElement;if(!a||!a.isConnected)return;" +
+                "if(a.id==='q'&&window.TVB&&a.value&&a.value.trim()){TVB.navigate(a.value.trim());return;}" +
+                "if(window.__tvbSubmitTarget){window.__tvbSubmitTarget(a);return;}" +
+                "try{a.focus()}catch(e){}" +
                 "var o={key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true};" +
                 "a.dispatchEvent(new KeyboardEvent('keydown',o));" +
                 "a.dispatchEvent(new KeyboardEvent('keypress',o));" +
                 "a.dispatchEvent(new KeyboardEvent('keyup',o));" +
-                "if(a.form){if(a.form.requestSubmit)a.form.requestSubmit();else{" +
+                "var f=a.form||(a.closest?a.closest('form'):null);" +
+                "if(f){if(typeof f.requestSubmit==='function'){try{f.requestSubmit();return;}catch(e){}}" +
                 "var ev=new Event('submit',{bubbles:true,cancelable:true});" +
-                "if(a.form.dispatchEvent(ev))a.form.submit();}}})()", null
+                "if(f.dispatchEvent(ev)&&typeof f.submit==='function'){f.submit();return;}" +
+                "var btn=f.querySelector('button[type=\"submit\"],input[type=\"submit\"],button:not([type=\"button\"])');" +
+                "if(btn){btn.click();return;}}" +
+                "var root=a.closest?a.closest('ytd-searchbox,form,[role=\"search\"]'):null;" +
+                "if(root){var sb=root.querySelector('#search-icon-legacy,button[type=\"submit\"],button[aria-label]');if(sb)sb.click();}" +
+                "})()", null
         )
     }
 
@@ -811,7 +1108,7 @@ class MainActivity : Activity() {
 
     private fun cacheFaviconBitmap(bmp: Bitmap) {
         runCatching {
-            val maxDim = 64
+            val maxDim = 48
             val w = bmp.width
             val h = bmp.height
             if (w <= 0 || h <= 0) return
@@ -827,10 +1124,16 @@ class MainActivity : Activity() {
                 bmp
             }
             val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.PNG, 90, out)
+            val fmt = if (Build.VERSION.SDK_INT >= 30) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+            scaled.compress(fmt, 75, out)
             val bytes = out.toByteArray()
-            if (bytes.size <= 14_000) {
-                currentIconData = "data:image/png;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+            if (bytes.size <= 8_000) {
+                currentIconData = "data:image/webp;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
             }
             if (scaled !== bmp) scaled.recycle()
         }
@@ -849,10 +1152,7 @@ class MainActivity : Activity() {
             if (resolved.isNotBlank()) {
                 currentIconUrl = resolved
                 val fav = activeFavicon()
-                if (fav.isNotBlank()) {
-                    Favorites.updateIcon(this@MainActivity, pageUrl, fav)
-                    HistoryStore.updateIcon(this@MainActivity, pageUrl, fav)
-                }
+                if (fav.isNotBlank()) IconStore.put(this@MainActivity, pageUrl, fav)
             }
         }
     }
@@ -906,17 +1206,15 @@ class MainActivity : Activity() {
             return
         }
 
-        if (!SEGMENT_OR_STATIC.containsMatchIn(url) && !isAdOrPreviewUrl(url)) {
-            val mime = inferMime(url)
-            if (mime.isNotEmpty()) {
-                registerStream(CapturedStream(url, mime, referer, origin, System.currentTimeMillis()))
-                return
-            }
+        if (SEGMENT_OR_STATIC.containsMatchIn(url) || isAdOrPreviewUrl(url)) return
+
+        val mime = inferMime(url)
+        if (mime.isNotEmpty()) {
+            registerStream(CapturedStream(url, mime, referer, origin, System.currentTimeMillis()))
+            return
         }
 
-        if (!SEGMENT_OR_STATIC.containsMatchIn(url) &&
-            !isAdOrPreviewUrl(url) &&
-            (CANDIDATE_HINT.containsMatchIn(url) ||
+        if ((CANDIDATE_HINT.containsMatchIn(url) ||
                 (headers["Accept"]?.contains("mpegurl", true) == true) ||
                 (headers["Accept"]?.contains("dash", true) == true)) &&
             probedUrls.size < 24 &&
@@ -934,6 +1232,7 @@ class MainActivity : Activity() {
                 instanceFollowRedirects = true
                 connectTimeout = 2000
                 readTimeout = 2000
+                useCaches = false
                 requestMethod = "GET"
                 setRequestProperty("Range", "bytes=0-511")
                 if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
@@ -1229,7 +1528,9 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Abra um site antes de favoritar", Toast.LENGTH_SHORT).show()
                 return@navBtn
             }
-            val added = Favorites.toggle(this, wv.title ?: currentTitle, u, activeFavicon())
+            val fav = activeFavicon()
+            if (fav.isNotBlank()) IconStore.put(this, u, fav)
+            val added = Favorites.toggle(this, wv.title ?: currentTitle, u, fav)
             updateTopBar()
             Toast.makeText(
                 this,
@@ -1374,8 +1675,8 @@ class MainActivity : Activity() {
 
         when (activeMenuTab) {
             0 -> {
-                val arr = HistoryStore.list(this)
-                if (arr.length() == 0) {
+                val arr = HistoryStore.snapshot(this)
+                if (arr.isEmpty()) {
                     menuList.addView(TextView(this).apply {
                         text = "Nenhum site visitado no histórico ainda."
                         setTextColor(0xFF94A3B8.toInt())
@@ -1393,17 +1694,14 @@ class MainActivity : Activity() {
                         },
                         LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
                     )
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val t = obj.optString("title").ifBlank { short(obj.optString("url")) }
-                        val u = obj.optString("url")
-                        val ts = obj.optLong("ts")
-                        val whenStr = if (ts > 0) timeFmt.format(Date(ts)) else ""
-                        val sub = "${short(u)}  •  $whenStr"
+                    for (it in arr) {
+                        val t = it.title.ifBlank { short(it.url) }
+                        val whenStr = if (it.ts > 0) timeFmt.format(Date(it.ts)) else ""
+                        val sub = "${short(it.url)}  •  $whenStr"
                         menuList.addView(
                             menuItemButton(t, sub) {
                                 hideMenu()
-                                wv.loadUrl(u)
+                                wv.loadUrl(it.url)
                             },
                             LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
                         )
@@ -1606,6 +1904,19 @@ class MainActivity : Activity() {
                 "width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;" +
                 "z-index:2147483647!important;background:#000!important;object-fit:contain!important}';" +
                 "(document.head||document.documentElement).appendChild(st);" +
+                "window.__tvbSubmitTarget=function(a){if(!a)return;try{a.focus()}catch(e){}" +
+                "var o={key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true};" +
+                "a.dispatchEvent(new KeyboardEvent('keydown',o));" +
+                "a.dispatchEvent(new KeyboardEvent('keypress',o));" +
+                "a.dispatchEvent(new KeyboardEvent('keyup',o));" +
+                "var f=a.form||(a.closest?a.closest('form'):null);" +
+                "if(f){if(typeof f.requestSubmit==='function'){try{f.requestSubmit();return;}catch(e){}}" +
+                "var ev=new Event('submit',{bubbles:true,cancelable:true});" +
+                "if(f.dispatchEvent(ev)&&typeof f.submit==='function'){f.submit();return;}" +
+                "var btn=f.querySelector('button[type=\"submit\"],input[type=\"submit\"],button:not([type=\"button\"])');" +
+                "if(btn){btn.click();return;}}" +
+                "var root=a.closest?a.closest('ytd-searchbox,form,[role=\"search\"]'):null;" +
+                "if(root){var sb=root.querySelector('#search-icon-legacy,button[type=\"submit\"],button[aria-label]');if(sb)sb.click();}};" +
                 "window.__tvbFindVid=function(){var best=null,area=0;" +
                 "function scan(doc){try{doc.querySelectorAll('video').forEach(function(v){" +
                 "var a=(v.videoWidth||0)*(v.videoHeight||0);if(!v.paused&&a>0)a+=1e9;" +
@@ -1729,6 +2040,10 @@ class MainActivity : Activity() {
                     }
                     KeyEvent.KEYCODE_DEL -> {
                         tvKeyboard.onBackspace?.invoke()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_SEARCH -> {
+                        if (event.repeatCount == 0) tvKeyboard.onSubmit?.invoke()
                         return true
                     }
                 }

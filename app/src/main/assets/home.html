@@ -21,21 +21,10 @@
     z-index:0;
     pointer-events:none;
     background:
-      radial-gradient(ellipse 80% 55% at 72% -8%,rgba(56,189,248,.34) 0%,rgba(29,78,216,.24) 38%,rgba(6,13,28,0) 74%),
+      radial-gradient(ellipse 82% 52% at 72% -10%,rgba(56,189,248,.34) 0%,rgba(29,78,216,.24) 38%,rgba(6,13,28,0) 74%),
+      radial-gradient(ellipse 68% 18% at 72% 16%,rgba(125,211,252,.16) 0%,rgba(14,165,233,0) 70%),
       radial-gradient(circle at 22% 95%,rgba(14,165,233,.12) 0%,rgba(5,11,24,0) 55%),
       linear-gradient(160deg,#081329 0%,#050B18 65%,#040812 100%);
-  }
-  .bg-arc{
-    position:fixed;
-    top:-22vw;
-    right:-12vw;
-    width:95vw;
-    height:52vw;
-    border-radius:50%;
-    border-bottom:2px solid rgba(125,211,252,.22);
-    box-shadow:0 18px 80px rgba(14,165,233,.28);
-    pointer-events:none;
-    z-index:0;
   }
 
   .shell{
@@ -45,11 +34,10 @@
     display:flex;
   }
 
-  /* Sidebar TV / Desktop */
   .sidebar{
     width:244px;
     flex-shrink:0;
-    background:rgba(7,14,30,.72);
+    background:rgba(7,14,30,.74);
     border-right:1px solid rgba(255,255,255,.08);
     padding:26px 16px;
     display:flex;
@@ -91,7 +79,7 @@
     text-align:left;
     cursor:pointer;
     white-space:nowrap;
-    transition:transform .14s ease,background .14s ease,border-color .14s ease,box-shadow .14s ease;
+    transition:transform .12s ease,border-color .12s ease;
   }
   .nav-btn svg{width:19px;height:19px;flex-shrink:0;opacity:.85}
   .nav-btn:hover,.nav-btn:focus{
@@ -99,18 +87,15 @@
     color:#fff;
     background:rgba(30,58,108,.45);
     border-color:#22D3EE;
-    box-shadow:0 0 18px rgba(34,211,238,.22);
   }
   .nav-btn.active{
     color:#fff;
     font-weight:600;
     background:linear-gradient(90deg,#1D6FE8 0%,#0EA5E9 100%);
     border-color:rgba(125,211,252,.55);
-    box-shadow:0 6px 20px rgba(14,165,233,.35);
   }
   .nav-btn.active svg{opacity:1}
 
-  /* Main Area */
   .main{
     flex:1;
     min-width:0;
@@ -152,7 +137,6 @@
     outline:0;border-color:#22D3EE;background:#182D57;color:#fff;
   }
 
-  /* Search / URL Bar */
   .search-wrap{
     display:flex;
     align-items:center;
@@ -170,11 +154,9 @@
     border-radius:999px;
     padding:4px 18px;
     min-height:50px;
-    transition:border-color .15s ease,box-shadow .15s ease;
   }
   .search-box:focus-within{
     border-color:#22D3EE;
-    box-shadow:0 0 22px rgba(34,211,238,.25);
   }
   .search-box svg{width:20px;height:20px;color:#94A3B8;flex-shrink:0}
   #q{
@@ -197,13 +179,12 @@
     display:flex;align-items:center;justify-content:center;
     cursor:pointer;
     flex-shrink:0;
-    transition:transform .14s ease,border-color .14s ease,box-shadow .14s ease;
+    transition:transform .12s ease,border-color .12s ease;
   }
   .go-circle:hover,.go-circle:focus{
     outline:0;
     border-color:#22D3EE;
     background:linear-gradient(135deg,#0EA5E9,#0284C7);
-    box-shadow:0 0 20px rgba(34,211,238,.35);
     transform:scale(1.04);
   }
 
@@ -235,7 +216,6 @@
   }
   .see-all:hover,.see-all:focus{outline:0;color:#22D3EE;background:rgba(34,211,238,.10)}
 
-  /* Favoritos Grid */
   .fav-grid{
     display:grid;
     grid-template-columns:repeat(auto-fill,minmax(144px,1fr));
@@ -243,15 +223,14 @@
   }
   .fav-card{
     position:relative;
-    background:rgba(15,29,59,.72);
+    background:rgba(15,29,59,.74);
     border:1.5px solid rgba(255,255,255,.10);
     border-radius:16px;
-    transition:transform .14s ease,border-color .14s ease,box-shadow .14s ease,background .14s ease;
+    transition:transform .12s ease,border-color .12s ease;
   }
   .fav-card:hover,.fav-card:focus-within{
-    background:rgba(23,44,88,.90);
+    background:rgba(23,44,88,.92);
     border-color:#22D3EE;
-    box-shadow:0 0 22px rgba(34,211,238,.30);
     transform:translateY(-2px);
   }
   .fav-link{
@@ -307,7 +286,6 @@
   }
   .rm:hover,.rm:focus{opacity:1;background:#EF4444;color:#fff;outline:0}
 
-  /* Histórico Visual Cards */
   .hist-grid{
     display:grid;
     grid-template-columns:repeat(auto-fill,minmax(210px,1fr));
@@ -323,11 +301,10 @@
     border-radius:15px;
     overflow:hidden;
     outline:0;
-    transition:transform .14s ease,border-color .14s ease,box-shadow .14s ease;
+    transition:transform .12s ease,border-color .12s ease;
   }
   .hist-card:hover,.hist-card:focus{
     border-color:#22D3EE;
-    box-shadow:0 0 22px rgba(34,211,238,.28);
     transform:translateY(-2px);
   }
   .hist-banner{
@@ -384,7 +361,6 @@
     white-space:nowrap;
   }
 
-  /* Listas / Ações (Histórico completo, Limpeza, Configurações, Sobre) */
   .panel-list{
     display:flex;
     flex-direction:column;
@@ -405,7 +381,6 @@
     color:#F8FAFC;
     text-align:left;
     cursor:pointer;
-    transition:border-color .14s ease,background .14s ease;
   }
   .action-row:hover,.action-row:focus{
     outline:0;
@@ -444,20 +419,19 @@
     outline:0;
   }
   .filter-input:focus{border-color:#22D3EE}
-  .btn-danger,.btn-primary{
+  .btn-danger{
     min-height:44px;
     padding:10px 18px;
     border-radius:12px;
-    border:1px solid rgba(255,255,255,.14);
+    border:1px solid rgba(239,68,68,.38);
+    background:rgba(239,68,68,.18);
+    color:#FCA5A5;
     font-size:14px;
     font-weight:600;
     cursor:pointer;
     white-space:nowrap;
   }
-  .btn-danger{background:rgba(239,68,68,.18);color:#FCA5A5;border-color:rgba(239,68,68,.38)}
   .btn-danger:hover,.btn-danger:focus{outline:0;background:#DC2626;color:#fff}
-  .btn-primary{background:linear-gradient(90deg,#1D6FE8,#0EA5E9);color:#fff}
-  .btn-primary:hover,.btn-primary:focus{outline:0;border-color:#22D3EE}
 
   .empty{
     background:rgba(14,27,54,.5);
@@ -484,7 +458,6 @@
   .view{display:none}
   .view.active{display:block}
 
-  /* Responsivo Celular em Pé */
   @media (max-width:759px){
     .shell{flex-direction:column}
     .sidebar{
@@ -516,7 +489,6 @@
 </head>
 <body>
 <div class="bg-horizon"></div>
-<div class="bg-arc"></div>
 
 <div class="shell">
   <aside class="sidebar">
@@ -581,7 +553,6 @@
       </button>
     </form>
 
-    <!-- INÍCIO -->
     <section id="view-home" class="view active">
       <div class="sec-head">
         <h2 class="sec-title">
@@ -602,7 +573,6 @@
       <div id="homeHistGrid" class="hist-grid"></div>
     </section>
 
-    <!-- HISTÓRICO -->
     <section id="view-history" class="view">
       <div class="sec-head">
         <h2 class="sec-title">Histórico de Navegação</h2>
@@ -614,7 +584,6 @@
       <div id="histFullList" class="panel-list"></div>
     </section>
 
-    <!-- FAVORITOS -->
     <section id="view-favorites" class="view">
       <div class="sec-head">
         <h2 class="sec-title">Todos os Favoritos</h2>
@@ -622,7 +591,6 @@
       <div id="favFullGrid" class="fav-grid"></div>
     </section>
 
-    <!-- LIMPEZA -->
     <section id="view-clean" class="view">
       <div class="sec-head">
         <h2 class="sec-title">Limpeza e Privacidade</h2>
@@ -659,7 +627,6 @@
       </div>
     </section>
 
-    <!-- CONFIGURAÇÕES -->
     <section id="view-settings" class="view">
       <div class="sec-head">
         <h2 class="sec-title">Configurações do Navegador</h2>
@@ -667,7 +634,6 @@
       <div id="settingsList" class="panel-list"></div>
     </section>
 
-    <!-- SOBRE -->
     <section id="view-about" class="view">
       <div class="sec-head">
         <h2 class="sec-title">Sobre o TV Browser</h2>
@@ -676,7 +642,7 @@
         <h3>TV Browser <span id="appVer" style="color:#38BDF8;font-size:15px;font-weight:600"></span></h3>
         <p>Navegador leve desenvolvido para Android TV, TV Boxes de entrada e smartphones.</p>
         <p><strong>Recursos ativos:</strong> guia única com baixo consumo de memória, bloqueador nativo de anúncios e popups, cursor virtual por D-pad e reprodução em tela cheia com player oficial Android TV (Media3 Leanback).</p>
-        <p><strong>Dica de uso na TV:</strong> mova a seta até o topo ou aperte <strong>MENU</strong> para focar a barra de endereço, favoritar a página atual (☆) ou abrir opções rápidas.</p>
+        <p><strong>Dica de uso na TV:</strong> clique na barra superior ou aperte <strong>MENU</strong> para digitar rapidamente com o teclado compacto da TV, favoritar a página atual (☆) ou abrir opções rápidas.</p>
       </div>
     </section>
   </main>
@@ -780,20 +746,19 @@ function makeFavCard(item){
   return d;
 }
 
-function renderFavorites(){
+function renderFavorites(onlyHome){
   var list=[];
   try{if(window.TVB)list=JSON.parse(TVB.getFavorites()||'[]')}catch(e){}
-  var homeG=document.getElementById('homeFavGrid');
-  var fullG=document.getElementById('favFullGrid');
-  homeG.innerHTML='';fullG.innerHTML='';
+  var target=onlyHome?document.getElementById('homeFavGrid'):document.getElementById('favFullGrid');
+  target.innerHTML='';
   if(!list.length){
-    var em1=document.createElement('div');em1.className='empty';em1.textContent='Nenhum favorito salvo ainda. Abra um site e toque na estrela (☆) no topo.';
-    var em2=em1.cloneNode(true);
-    homeG.appendChild(em1);fullG.appendChild(em2);
+    var em=document.createElement('div');em.className='empty';em.textContent='Nenhum favorito salvo ainda. Abra um site e toque na estrela (☆) no topo.';
+    target.appendChild(em);
     return;
   }
-  list.slice(0,6).forEach(function(item){homeG.appendChild(makeFavCard(item))});
-  list.forEach(function(item){fullG.appendChild(makeFavCard(item))});
+  var frag=document.createDocumentFragment();
+  (onlyHome?list.slice(0,6):list).forEach(function(item){frag.appendChild(makeFavCard(item))});
+  target.appendChild(frag);
 }
 
 function renderHistoryHome(){
@@ -809,6 +774,7 @@ function renderHistoryHome(){
     g.appendChild(em);
     return;
   }
+  var frag=document.createDocumentFragment();
   list.slice(0,4).forEach(function(item){
     var host=hostOf(item.url);
     var title=(item.title||host||'Página').trim();
@@ -826,8 +792,9 @@ function renderHistoryHome(){
     var mt=document.createElement('div');mt.className='hist-meta';mt.textContent=fmtTime(item.ts)||host;
     body.appendChild(tt);body.appendChild(mt);
     a.appendChild(ban);a.appendChild(body);
-    g.appendChild(a);
+    frag.appendChild(a);
   });
+  g.appendChild(frag);
 }
 
 function renderHistoryFull(){
@@ -846,6 +813,7 @@ function renderHistoryFull(){
     box.appendChild(em);
     return;
   }
+  var frag=document.createDocumentFragment();
   filtered.forEach(function(item){
     var host=hostOf(item.url);
     var title=(item.title||host||'Página').trim();
@@ -857,8 +825,9 @@ function renderHistoryFull(){
     var s=document.createElement('span');s.className='action-sub';s.textContent=host+(item.ts?' · '+fmtTime(item.ts):'');
     info.appendChild(t);info.appendChild(s);
     btn.appendChild(iconEl);btn.appendChild(info);
-    box.appendChild(btn);
+    frag.appendChild(btn);
   });
+  box.appendChild(frag);
 }
 
 function renderSettings(){
@@ -894,14 +863,13 @@ function doClearHistory(){
 
 function switchTab(tab){
   currentTab=tab;
-  document.querySelectorAll('.nav-btn').forEach(function(b){
+  document.querySelectorAll('#sidebarNav .nav-btn').forEach(function(b){
     b.classList.toggle('active',b.getAttribute('data-tab')===tab);
   });
   document.querySelectorAll('.view').forEach(function(v){
     v.classList.toggle('active',v.id==='view-'+tab);
   });
-  if(tab==='history')renderHistoryFull();
-  if(tab==='settings')renderSettings();
+  renderAll();
 }
 
 function submitSearch(ev){
@@ -920,11 +888,13 @@ function updateClock(){
 }
 
 function renderAll(){
-  renderFavorites();
-  renderHistoryHome();
-  if(currentTab==='history')renderHistoryFull();
-  if(currentTab==='settings')renderSettings();
-  try{if(window.TVB)document.getElementById('appVer').textContent='v'+TVB.getAppVersion()}catch(e){}
+  if(currentTab==='home'){renderFavorites(true);renderHistoryHome();}
+  else if(currentTab==='favorites'){renderFavorites(false);}
+  else if(currentTab==='history'){renderHistoryFull();}
+  else if(currentTab==='settings'){renderSettings();}
+  else if(currentTab==='about'){
+    try{if(window.TVB)document.getElementById('appVer').textContent='v'+TVB.getAppVersion()}catch(e){}
+  }
 }
 
 document.querySelectorAll('#sidebarNav .nav-btn').forEach(function(btn){
