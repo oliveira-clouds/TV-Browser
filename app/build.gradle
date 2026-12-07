@@ -1,5 +1,12 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 
+// CI injeta BUILD_NUMBER/VERSION_NAME; build local usa 1 / 1.0.0
+// Formato de atribuição (null-safe): evita ambiguidade do parser Groovy
+// com `versionCode (expr).toInteger()`, que interpretava o .toInteger()
+// como encadeamento no resultado (void→null) e causava "Value is null".
+def ciBuildNumber = System.getenv('BUILD_NUMBER')?.trim()
+def ciVersionName = System.getenv('VERSION_NAME')?.trim()
+
 android {
     namespace 'com.tvbrowser'
     compileSdk 35
@@ -8,9 +15,8 @@ android {
         applicationId 'com.tvbrowser'
         minSdk 22          // Android 5.1 — alvo dos TVs de baixo custo
         targetSdk 34
-        // CI injeta BUILD_NUMBER e VERSION_NAME; localmente usa valores padrão
-        versionCode (System.getenv('BUILD_NUMBER') ?: '1').toInteger()
-        versionName System.getenv('VERSION_NAME') ?: '1.0.0'
+        versionCode = (ciBuildNumber ? ciBuildNumber.toInteger() : 1)
+        versionName = (ciVersionName ?: '1.0.0')
     }
 
     if (System.getenv('KEYSTORE_FILE')) {
