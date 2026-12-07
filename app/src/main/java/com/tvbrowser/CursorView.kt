@@ -25,6 +25,8 @@ class CursorView(ctx: Context) : View(ctx) {
     var web: WebView? = null
     var topBar: View? = null
     var targetView: View? = null
+    /** Precisão: passos menores e velocidade máxima reduzida (tela cheia de vídeo). */
+    @Volatile var precisionMode = false
     var onTopEdge: (() -> Unit)? = null
     var onBeforeWebClick: (() -> Unit)? = null
     var onAfterWebClick: (() -> Unit)? = null
@@ -135,7 +137,7 @@ class CursorView(ctx: Context) : View(ctx) {
             val now = SystemClock.uptimeMillis()
             holdStartMs = now
             lastFrameMs = now
-            step(dir, dp(7f))
+            step(dir, dp(if (precisionMode) 3f else 7f))
         }
 
         if (!running) {
@@ -176,7 +178,9 @@ class CursorView(ctx: Context) : View(ctx) {
 
             val heldSec = ((now - holdStartMs) / 1000f).coerceAtLeast(0f)
             val t = ((heldSec - 0.12f) / 0.75f).coerceIn(0f, 1f)
-            val speedDp = 240f + t * t * 910f
+            val base = if (precisionMode) 90f else 240f
+            val boost = if (precisionMode) 190f else 910f
+            val speedDp = base + t * t * boost
             val dist = dp(speedDp) * dt
 
             var dx = 0f
