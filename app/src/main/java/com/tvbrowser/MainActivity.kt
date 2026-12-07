@@ -337,7 +337,6 @@ private object Favorites {
 
     @Synchronized
     fun remove(ctx: Context, url: String) {
-        ensureLoaded(ctx)
         val n = norm(url)
         if (items.removeAll { norm(it.url) == n }) {
             persistAsync(ctx)
@@ -1017,7 +1016,7 @@ class MainActivity : Activity() {
             if (res == null || res == "null" || res == "\"\"") {
                 if (res == "\"\"") {
                     // Verifica se realmente existe um alvo salvo (campo vazio) vs nenhum input focado
-                    wv.evaluateJavascript("window.__tvbTarget?'1':''") { has ->
+                    wv.evaluateJavascript("window.__tvbTarget?'1':'')") { has ->
                         if (has == "\"1\"") showTvKeyboard(forWeb = true, initialQuery = "")
                     }
                 }
@@ -1112,7 +1111,7 @@ class MainActivity : Activity() {
                 "if(f){if(typeof f.requestSubmit==='function'){try{f.requestSubmit();return;}catch(e){}}" +
                 "var ev=new Event('submit',{bubbles:true,cancelable:true});" +
                 "if(f.dispatchEvent(ev)&&typeof f.submit==='function'){f.submit();return;}" +
-                "var btn=f.querySelector('button[type=\"submit\"],input[type=\"submit\"],button:not([type=\"button\"])');" +
+                "var btn=f.querySelector('button[type=\"submit\"],input[type=\"submit\"],button:not([type=\"button\"]));' +
                 "if(btn){btn.click();return;}}" +
                 "var root=a.closest?a.closest('ytd-searchbox,form,[role=\"search\"]'):null;" +
                 "if(root){var sb=root.querySelector('#search-icon-legacy,button[type=\"submit\"],button[aria-label]');if(sb)sb.click();}" +
@@ -1958,7 +1957,7 @@ class MainActivity : Activity() {
                 "if(f){if(typeof f.requestSubmit==='function'){try{f.requestSubmit();return;}catch(e){}}" +
                 "var ev=new Event('submit',{bubbles:true,cancelable:true});" +
                 "if(f.dispatchEvent(ev)&&typeof f.submit==='function'){f.submit();return;}" +
-                "var btn=f.querySelector('button[type=\"submit\"],input[type=\"submit\"],button:not([type=\"button\"])');" +
+                "var btn=f.querySelector('button[type=\"submit\"],input[type=\"submit\"],button:not([type=\"button\"]));' +
                 "if(btn){btn.click();return;}}" +
                 "var root=a.closest?a.closest('ytd-searchbox,form,[role=\"search\"]'):null;" +
                 "if(root){var sb=root.querySelector('#search-icon-legacy,button[type=\"submit\"],button[aria-label]');if(sb)sb.click();}};" +
@@ -2200,8 +2199,9 @@ class MainActivity : Activity() {
                 }
                 return true
             }
-            KeyEvent.KEYCODE_VOICE_SEARCH -> {
-                if (down && video == null && !pseudoVideo) startVoiceSearch()
+            // Botão de voz/assistente do controle remoto (KEYCODE_VOICE_SEARCH não existe no SDK)
+            KeyEvent.KEYCODE_VOICE_ASSIST -> {
+                if (down && event.repeatCount == 0 && video == null && !pseudoVideo) startVoiceSearch()
                 return true
             }
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SEARCH, KeyEvent.KEYCODE_BOOKMARK -> {
