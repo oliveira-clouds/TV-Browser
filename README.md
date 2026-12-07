@@ -12,6 +12,8 @@ favoritos com ícones, histórico, limpeza e player nativo. APK ~6–9 MB, Andro
 - Bloqueio de rede + filtros cosméticos (específicos do site e genéricos por classes/ids)
 - Status do motor visível nas Configurações (ex.: "Motor de bloqueio: OK · 48.000 regras")
 - Contador de anúncios bloqueados na página atual (menu → Configurações)
+- Scriptlets uBO (`##+js`): executa os 19 principais (set-constant, aopr, aeld,
+  json-prune, nowoif etc.) com os corpos embutidos no app e injetados pelo engine
 
 ### Navegação estilo TV (10-foot)
 - **Cursor de mouse virtual a 60 fps**: setas movem o ponteiro, OK clica, hover real
@@ -58,7 +60,7 @@ No player: ←/→ ±15 s, "Tela: Ajustar/Preencher" entre os botões secundári
 
 - Anúncios dentro do player do YouTube não são bloqueáveis (os da página sim)
 - DRM (Globoplay pago etc.) não funciona em WebView — conteúdo aberto funciona
-- Scriptlets/redirects de uBO (`##+js`) ainda não são executados por completo
+- Redirecionamentos de uBO (`$redirect`) não são suportados
 - A busca por voz depende de serviço de reconhecimento instalado no aparelho
 
 
