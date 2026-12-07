@@ -26,6 +26,7 @@ object Adblock {
     private external fun jniCheck(url: String, source: String, type: String): Boolean
     private external fun jniCosmetic(url: String): String?
     private external fun jniGeneric(url: String, classes: String, ids: String): String?
+    private external fun jniStats(): String?
 
     fun start(ctx: Context) = Thread { runCatching { initLists(ctx); refresh(ctx) } }.start()
 
@@ -71,6 +72,9 @@ object Adblock {
 
     fun generic(url: String, classes: String, ids: String): String =
         try { jniGeneric(url, classes, ids) ?: "[]" } catch (t: Throwable) { "[]" }
+
+    /** Estado do motor em JSON: {"ok":bool,"rules":n}. */
+    fun stats(): String = try { jniStats() ?: "{}" } catch (t: Throwable) { "{}" }
 
     /** Tipo do recurso inferido da URL (ajuda nas regras $script/$image/etc.). */
     fun typeOf(u: String): String {

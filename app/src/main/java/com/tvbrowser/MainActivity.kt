@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.speech.RecognizerIntent
 import android.text.Editable
 import android.text.InputType
 import android.util.Base64
@@ -53,12 +54,13 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 private val VIDEO_EXT = Regex("\\.(mp4|m3u8|webm|mkv|mpd|avi|mov|ts|m4v)([?#].*)?$", RegexOption.IGNORE_CASE)
 private val STREAM_EXT = Regex("\\.(m3u8|mpd|mp4|mkv|webm)([?#].*)?$", RegexOption.IGNORE_CASE)
 private val SEGMENT_OR_STATIC = Regex("\\.(ts|m4s|aac|vtt|srt|js|mjs|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|json|xml|html?)([?#].*)?$", RegexOption.IGNORE_CASE)
 private val CANDIDATE_HINT = Regex("(m3u8|mpd|hls|dash|manifest|master|playlist|stream|live|vod|chunklist)", RegexOption.IGNORE_CASE)
-private val KNOWN_AD_HOST_OR_PATH = Regex("(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google|popads\\.net|popcash\\.net|propellerads|exoclick|juicyads|trafficjunky|adsterra|monetag|taboola\\.com|outbrain\\.com|/pagead/|/vast|/vmap)", RegexOption.IGNORE_CASE)
+private val KNOWN_AD_HOST_OR_PATH = Regex("(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google|popads\\.net|popcash\\.net|propellerads|exoclick|juicyads|trafficjunky|adsterra|monetag|taboola\\.com|outbrain\\.com|/pagead/)", RegexOption.IGNORE_CASE)
 private val EMPTY_BYTES = ByteArray(0)
 private const val HOME_URL = "file:///android_asset/home.html"
 private const val DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -67,6 +69,7 @@ internal object PlayerSession {
     val failedUrls = ConcurrentHashMap.newKeySet<String>()
     @Volatile var active = false
     @Volatile var cooldownUntil = 0L
+    @Volatile var confirmedPlaying = false
 
     fun hasFailed(url: String?): Boolean = !url.isNullOrEmpty() && failedUrls.contains(url)
 }
@@ -414,8 +417,11 @@ class MainActivity : Activity() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean = size > 50
     }
     private var suggestRunnable: Runnable? = null
+    private val blockedCount = AtomicInteger()
     private val handler = Handler(Looper.getMainLooper())
     private val timeFmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+
+    private val REQ_VOICE = 7001
 
     inner class WebBridge {
         @JavascriptInterface
@@ -617,6 +623,7 @@ class MainActivity : Activity() {
                 if (adblockEnabled &&
                     (Adblock.check(u, referer, Adblock.typeOf(u)) || KNOWN_AD_HOST_OR_PATH.containsMatchIn(u))
                 ) {
+                    blockedCount.incrementAndGet()
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(EMPTY_BYTES))
                 }
                 if (nativePlayerEnabled && r.method.equals("GET", ignoreCase = true)) {
@@ -706,16 +713,19 @@ class MainActivity : Activity() {
             override fun onShowCustomView(view: View, cb: CustomViewCallback) {
                 if (video != null) { cb.onCustomViewHidden(); return }
 
-                if (canAutoLaunchPlayer() && hasPlayableStream()) {
-                    runCatching { cb.onCustomViewHidden() }
-                    if (tryLaunchCapturedStream()) return
-                }
-
+                // Mantém o vídeo do site montado em tela cheia e tenta o player nativo
+                // por cima: se o stream falhar (DRM, URL expirada), o usuário volta
+                // ao player da página sem recarregar.
                 pseudoVideo = false
                 video = view; exitVideo = cb
                 hideTvKeyboard()
                 browserColumn.visibility = View.GONE
                 root.addView(view, 0, FrameLayout.LayoutParams(-1, -1))
+
+                if (canAutoLaunchPlayer() && hasPlayableStream() && tryLaunchCapturedStream()) {
+                    scheduleWebVideoHandoff()
+                    return
+                }
                 enterWebFullscreenCursor(view)
             }
 
@@ -768,6 +778,12 @@ class MainActivity : Activity() {
         wv.requestFocus()
         wv.loadUrl(HOME_URL)
         Adblock.start(this)
+        handleWebSearchIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        handleWebSearchIntent(intent)
     }
 
     private fun detectTvDevice(): Boolean {
@@ -1169,6 +1185,7 @@ class MainActivity : Activity() {
         ytAudioUrl = null
         ytStreamAt = 0L
         probedUrls.clear()
+        blockedCount.set(0)
     }
 
     private fun handleNavigation(url: String): Boolean {
@@ -1355,7 +1372,7 @@ class MainActivity : Activity() {
     private fun isAdOrPreviewUrl(url: String): Boolean {
         val u = url.lowercase()
         return KNOWN_AD_HOST_OR_PATH.containsMatchIn(u) ||
-            u.contains("/ads/") || u.contains("preview") ||
+            u.contains("/ads/") ||
             u.contains("thumbnail") || u.contains("beacon")
     }
 
@@ -1383,6 +1400,7 @@ class MainActivity : Activity() {
     private fun launchNativePlayer(stream: CapturedStream) {
         if (PlayerSession.active) return
         PlayerSession.active = true
+        PlayerSession.confirmedPlaying = false
         PlayerSession.cooldownUntil = System.currentTimeMillis() + 5000L
         wv.evaluateJavascript("window.__tvbPauseAll&&window.__tvbPauseAll()", null)
         wv.onPause()
@@ -1398,6 +1416,20 @@ class MainActivity : Activity() {
         if (!stream.audioUrl.isNullOrBlank()) intent.putExtra("audio_url", stream.audioUrl)
         if (!cookie.isNullOrBlank()) intent.putExtra("cookie", cookie)
         startActivity(intent)
+    }
+
+    /**
+     * Quando o player nativo confirmar que está tocando de verdade, limpa o
+     * fullscreen do site que ficou montado por baixo. Se ele falhar antes,
+     * o vídeo da página permanece intacto para o usuário continuar nele.
+     */
+    private fun scheduleWebVideoHandoff() {
+        handler.postDelayed({
+            if (!PlayerSession.active || !PlayerSession.confirmedPlaying) return@postDelayed
+            runCatching { exitVideo?.onCustomViewHidden() }
+            video = null
+            exitVideo = null
+        }, 4000L)
     }
 
     /** Mantém o cursor ativo por cima do player do site quando não for possível usar o player nativo. */
@@ -1750,6 +1782,19 @@ class MainActivity : Activity() {
 
             2 -> {
                 menuList.addView(
+                    TextView(this).apply {
+                        val st = runCatching { JSONObject(Adblock.stats()) }.getOrNull()
+                        val ok = st?.optBoolean("ok") == true
+                        val rules = st?.optLong("rules") ?: 0L
+                        val motor = if (ok) "OK · $rules regras" else "iniciando ou indisponível"
+                        text = "Motor de bloqueio: $motor\nAnúncios bloqueados nesta página: ${blockedCount.get()}"
+                        setTextColor(0xFF7DD3FC.toInt())
+                        textSize = 13f
+                        setPadding(dp(12), dp(4), dp(12), dp(6))
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                )
+                menuList.addView(
                     menuItemButton(
                         "Bloqueio de Anúncios (Adblock): ${if (adblockEnabled) "ATIVADO" else "DESATIVADO"}",
                         "Bloqueia popups, trackers e banners nos sites",
@@ -1950,6 +1995,37 @@ class MainActivity : Activity() {
         wv.loadUrl(url)
     }
 
+    private fun startVoiceSearch() {
+        runCatching {
+            val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            }
+            startActivityForResult(i, REQ_VOICE)
+        }.onFailure {
+            Toast.makeText(this, "Reconhecimento de voz indisponível neste aparelho", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_VOICE && resultCode == RESULT_OK) {
+            val text = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()?.trim().orEmpty()
+            if (text.isNotEmpty()) go(text)
+        }
+    }
+
+    /** Controles que disparam ACTION_WEB_SEARCH (botão de voz do controle em algumas TVs). */
+    private fun handleWebSearchIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_WEB_SEARCH) return
+        val q = intent.getStringExtra("query")
+            ?.ifBlank { intent.getStringExtra(RecognizerIntent.EXTRA_RESULTS) }
+            ?.trim().orEmpty()
+        if (q.isNotBlank()) go(q)
+    }
+
     private fun focusUrlInput(openKeyboard: Boolean) {
         cursor.stopAll()
         if (topBar.visibility != View.VISIBLE) return
@@ -2124,6 +2200,10 @@ class MainActivity : Activity() {
                 }
                 return true
             }
+            KeyEvent.KEYCODE_VOICE_SEARCH -> {
+                if (down && video == null && !pseudoVideo) startVoiceSearch()
+                return true
+            }
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SEARCH, KeyEvent.KEYCODE_BOOKMARK -> {
                 if (down && video == null && !pseudoVideo) {
                     if (topBar.visibility == View.VISIBLE) {
@@ -2157,6 +2237,9 @@ class MainActivity : Activity() {
         if (PlayerSession.hasFailed(ytVideoUrl) || PlayerSession.hasFailed(ytAudioUrl)) {
             ytVideoUrl = null
             ytAudioUrl = null
+        }
+        if (video != null) {
+            Toast.makeText(this, "Player nativo indisponível — use o player do site com o cursor", Toast.LENGTH_LONG).show()
         }
         if (adblockEnabled && currentUrl.startsWith("http", true)) {
             applyCosmetics(currentUrl)

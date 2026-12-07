@@ -8,8 +8,9 @@ android {
         applicationId 'com.tvbrowser'
         minSdk 22          // Android 5.1 — alvo dos TVs de baixo custo
         targetSdk 34
-        versionCode 1
-        versionName '1.0.0'
+        // CI injeta BUILD_NUMBER e VERSION_NAME; localmente usa valores padrão
+        versionCode (System.getenv('BUILD_NUMBER') ?: '1').toInteger()
+        versionName System.getenv('VERSION_NAME') ?: '1.0.0'
     }
 
     if (System.getenv('KEYSTORE_FILE')) {

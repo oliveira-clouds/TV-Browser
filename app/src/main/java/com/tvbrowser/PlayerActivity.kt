@@ -477,6 +477,7 @@ class PlayerActivity : FragmentActivity() {
                     if (isPlaying) {
                         val firstStart = !started
                         started = true
+                        PlayerSession.confirmedPlaying = true
                         scheduleAutoHide(if (firstStart) 2500L else 3500L)
                         (activity as? PlayerActivity)?.onPlaybackProgress(
                             exo.currentPosition, exo.duration, exo.isCurrentMediaItemLive, firstStart

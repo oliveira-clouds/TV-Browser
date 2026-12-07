@@ -1,29 +1,60 @@
 # TV Browser
 
-Navegador para Android TV com bloqueio de anúncios em Rust. APK ~5–8 MB, Android 5.1+ (armv7/arm64).
+Navegador para Android TV com bloqueio de anúncios em Rust, teclado de TV próprio,
+favoritos com ícones, histórico, limpeza e player nativo. APK ~6–9 MB, Android 5.1+
+(armv7/arm64).
 
 ## Recursos
 
-- **Bloqueio nível uBlock/Brave** — engine [adblock-rust](https://github.com/brave/adblock-rust) via JNI:
-  - Listas: EasyList + EasyPrivacy + EasyList Brasil + uBlock filters + AdGuard pt-BR
-  - Bloqueio de rede + filtros cosméticos (específicos e genéricos por classes/ids)
-  - Listas rebaixadas automaticamente a cada 24 h
-- **Cursor de TV**: setas saltam entre elementos clicáveis; OK clica; rola a página quando não há nada adiante
-- **Player integrado** (ExoPlayer): OK pausa, ←/→ ±10 s, ↑/↓ velocidade, BACK sai
-- Links de vídeo (.mp4/.m3u8/…) abrem direto no player
-- Botão **MENU**: barra de endereço/busca (usa o teclado da TV, inclusive voz)
+### Bloqueio de anúncios (nível uBlock/Brave)
+- Engine [adblock-rust](https://github.com/brave/adblock-rust) via JNI, com snapshot em disco para inicialização rápida
+- Listas: EasyList + EasyPrivacy + EasyList Brasil + uBlock filters + AdGuard pt-BR, rebaixadas automaticamente a cada 24 h
+- Bloqueio de rede + filtros cosméticos (específicos do site e genéricos por classes/ids)
+- Status do motor visível nas Configurações (ex.: "Motor de bloqueio: OK · 48.000 regras")
+- Contador de anúncios bloqueados na página atual (menu → Configurações)
+
+### Navegação estilo TV (10-foot)
+- **Cursor de mouse virtual a 60 fps**: setas movem o ponteiro, OK clica, hover real
+  (efeitos `:hover` dos sites funcionam) e rolagem automática nas bordas da tela
+- **Teclado de TV próprio**: QWERTY + números + símbolos + `ç`, teclas `.com` / `.br` /
+  `https://` prontas e faixa de autocomplete (favoritos, histórico e sugestões do Google).
+  Funciona na barra de endereço e dentro dos campos de qualquer site
+- Favoritos com favicon (☆ na barra) e grid na página inicial
+- Histórico com horário; limpeza de histórico, cache e cookies em um menu próprio
+- Configurações: Adblock ligado/desligado, Player Nativo Automático e Modo Desktop
+- Busca por voz no botão de microfone do controle (quando o aparelho tem serviço de voz)
+- Modo Desktop solicita a versão PC dos sites
+
+### Player nativo
+- Stack oficial Android TV (Media3 + Leanback): controles de transporte, timeline e botões
+- Abre automaticamente HLS (`.m3u8`), DASH (`.mpd`) e MP4 detectados na página,
+  inclusive streams do YouTube (vídeo + áudio mesclados em um único player)
+- Se o stream falhar (DRM, URL expirada), volta ao player do site **sem recarregar a página**
+- Botão "Pular Abertura (+01:20)" nos primeiros 3 minutos de vídeos longos
+- Alternância de tela Ajustar/Preencher; foco de áudio correto com outros apps
 
 ## Controles
 
-| Tecla | Navegador | Player / vídeo em tela cheia |
+| Tecla | Navegador | Player |
 |---|---|---|
-| Setas | mover cursor (salta entre clicáveis) | ←/→ ±10 s, ↑/↓ velocidade |
-| OK | clicar | pausa/retoma |
-| BACK | voltar (2× sai) | sair |
-| MENU | endereço/busca | — |
+| Setas | mover o cursor (ponteiro) | navegar nos controles |
+| OK | clicar | pausar / retomar |
+| BACK | esconder teclado · voltar (2× sai) | sair |
+| MENU | menu (Histórico / Limpeza / Configurações) | — |
+| SEARCH | barra de endereço e busca | — |
+| Botão de voz | busca por voz | — |
+| CH+/CH- (PgUp/PgDn) | rolar a página | — |
+| Play/Pause | reproduz stream capturado ou pausa o vídeo do site | pausar / retomar |
+| Botão ☆ | adicionar/remover favorito | — |
+
+No player: ←/→ ±15 s, "Tela: Ajustar/Preencher" entre os botões secundários e
+"Pular Abertura" aparece automaticamente no começo de vídeos longos.
 
 ## Limitações conhecidas
 
-- Anúncios dentro do player do YouTube não são bloqueáveis (só via lista)
+- Anúncios dentro do player do YouTube não são bloqueáveis (os da página sim)
 - DRM (Globoplay pago etc.) não funciona em WebView — conteúdo aberto funciona
-- Sem scriptlets/redirects de uBO ainda (`##+js`), planejado para v1
+- Scriptlets/redirects de uBO (`##+js`) ainda não são executados por completo
+- A busca por voz depende de serviço de reconhecimento instalado no aparelho
+
+

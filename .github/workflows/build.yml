@@ -84,23 +84,37 @@ jobs:
           fi
           echo "KEYSTORE_FILE=$PWD/release.keystore" >> "$GITHUB_ENV"
 
+      - name: Versão do build (versionCode/versionName automáticos)
+        run: |
+          echo "BUILD_NUMBER=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          VER="1.0.${GITHUB_RUN_NUMBER}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then VER="${GITHUB_REF_NAME#v}"; fi
+          echo "VERSION_NAME=$VER" >> "$GITHUB_ENV"
+          echo "Build $GITHUB_RUN_NUMBER → versão $VER"
+
       - name: Gerar APK release
         run: gradle assembleRelease --no-daemon
 
-      - name: Portão de tamanho (falha se APK > 15 MB)
+      - name: Renomear APK com a versão
         run: |
           APK=$(find app/build/outputs/apk -name '*.apk' | head -n 1)
-          SIZE=$(stat -c%s "$APK")
-          echo "APK: $APK = $SIZE bytes"
+          NEW="app/build/outputs/apk/release/TV-Browser-${VERSION_NAME}.apk"
+          mv "$APK" "$NEW"
+          echo "APK_PATH=$NEW" >> "$GITHUB_ENV"
+
+      - name: Portão de tamanho (falha se APK > 15 MB)
+        run: |
+          SIZE=$(stat -c%s "$APK_PATH")
+          echo "APK: $APK_PATH = $SIZE bytes"
           [ "$SIZE" -le 15728640 ] || { echo "::error::APK passou de 15 MB"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:
           name: TV-Browser-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: ${{ env.APK_PATH }}
 
       - name: Publicar na Release (tags v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: app/build/outputs/apk/release/*.apk
+          files: ${{ env.APK_PATH }}

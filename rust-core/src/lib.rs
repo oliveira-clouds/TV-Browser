@@ -6,9 +6,11 @@ use adblock::request::Request;
 use jni::objects::{JObject, JObjectArray, JString};
 use jni::sys::{jboolean, jsize, jstring};
 use jni::JNIEnv;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+static RULES: AtomicUsize = AtomicUsize::new(0);
 
 fn txt(env: &mut JNIEnv, j: &JString) -> String {
     env.get_string(j).map(String::from).unwrap_or_default()
@@ -34,6 +36,23 @@ fn jstr(env: &mut JNIEnv, s: String) -> jstring {
     env.new_string(s).map(|v| v.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
+/// Conta linhas de regra (ignora comentários e vazias) nas listas em disco.
+fn count_rules(paths: &[String]) -> usize {
+    let mut n = 0usize;
+    for p in paths {
+        if let Ok(text) = std::fs::read_to_string(p) {
+            for line in text.lines() {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with('!') || t.starts_with('[') {
+                    continue;
+                }
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// init(snapshot, filter_paths[]) -> true. Caminho rápido: desserializa o
 /// snapshot; senão reconstrói o motor a partir das listas e regrava o snapshot.
 #[no_mangle]
@@ -45,6 +64,16 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniInit(
 ) -> jboolean {
     let snap_path = txt(&mut env, &snapshot);
 
+    // caminhos das listas (lidos sempre: a contagem de regras vale também no
+    // caminho rápido do snapshot)
+    let n = env.get_array_length(&filters).unwrap_or(0) as jsize;
+    let mut paths: Vec<String> = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        if let Ok(o) = env.get_object_array_element(&filters, i) {
+            paths.push(txt(&mut env, &JString::from(o)));
+        }
+    }
+
     let mut engine = Engine::default();
     let loaded = std::fs::read(&snap_path)
         .ok()
@@ -53,17 +82,11 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniInit(
         .unwrap_or(false);
 
     if !loaded {
-        let n = env.get_array_length(&filters).unwrap_or(0) as jsize;
         let mut set = FilterSet::new(false);
-        for i in 0..n {
-            let obj = match env.get_object_array_element(&filters, i) {
-                Ok(o) => o,
-                Err(_) => continue,
-            };
-            let raw = txt(&mut env, &JString::from(obj));
+        for raw in &paths {
             // o Kotlin passa caminhos dos arquivos de listas; lê o conteúdo
             // (se não for um caminho válido, usa a string direta como lista)
-            let text = std::fs::read_to_string(&raw).unwrap_or(raw);
+            let text = std::fs::read_to_string(raw).unwrap_or_else(|_| raw.clone());
             if !text.is_empty() {
                 set.add_filter_list(text, ParseOptions::default());
             }
@@ -75,10 +98,26 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniInit(
     match ENGINE.lock() {
         Ok(mut g) => {
             *g = Some(engine);
+            RULES.store(count_rules(&paths), Ordering::Relaxed);
             1
         }
         Err(_) => 0,
     }
+}
+
+/// stats() -> {"ok":bool,"rules":n} — estado do motor e nº aproximado de regras.
+#[no_mangle]
+pub extern "system" fn Java_com_tvbrowser_Adblock_jniStats(
+    _env: JNIEnv,
+    _this: JObject,
+) -> jstring {
+    let mut env = _env;
+    let ok = match ENGINE.lock() {
+        Ok(g) => g.is_some(),
+        Err(_) => false,
+    };
+    let rules = RULES.load(Ordering::Relaxed);
+    jstr(&mut env, format!("{{\"ok\":{},\"rules\":{}}}", ok, rules))
 }
 
 /// check(url, source_url, request_type) -> true quando a requisição deve ser bloqueada.
