@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 # Sem "single-thread": garante Engine: Send + Sync (JNI é chamado de várias threads).
 adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 jni = "0.21"
+base64 = "0.23"
 
 [profile.release]
 opt-level = "z"
