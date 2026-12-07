@@ -337,6 +337,7 @@ private object Favorites {
 
     @Synchronized
     fun remove(ctx: Context, url: String) {
+        ensureLoaded(ctx)
         val n = norm(url)
         if (items.removeAll { norm(it.url) == n }) {
             persistAsync(ctx)
@@ -1016,7 +1017,7 @@ class MainActivity : Activity() {
             if (res == null || res == "null" || res == "\"\"") {
                 if (res == "\"\"") {
                     // Verifica se realmente existe um alvo salvo (campo vazio) vs nenhum input focado
-                    wv.evaluateJavascript("window.__tvbTarget?'1':'')") { has ->
+                    wv.evaluateJavascript("window.__tvbTarget?'1':''") { has ->
                         if (has == "\"1\"") showTvKeyboard(forWeb = true, initialQuery = "")
                     }
                 }
