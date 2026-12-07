@@ -1,0 +1,451 @@
+===set.js set-constant.js
+function tvbSet(arg1 = '', arg2 = '', arg3 = '') {
+    if (arg1 === '') { return; }
+    function parseVal(s) {
+        if (s === 'undefined') { return undefined; }
+        if (s === 'null') { return null; }
+        if (s === 'true') { return true; }
+        if (s === 'false') { return false; }
+        if (s === 'NaN') { return NaN; }
+        if (s === 'Infinity') { return Infinity; }
+        if (s.length >= 2 && s.charAt(0) === "'" && s.charAt(s.length - 1) === "'") {
+            return s.slice(1, -1);
+        }
+        var n = Number(s);
+        if (!isNaN(n) && s !== '') { return n; }
+        return s;
+    }
+    var chain = arg1.split('.');
+    var obj = window;
+    for (var i = 0; i < chain.length - 1; i++) {
+        if (obj === null || (typeof obj !== 'object' && typeof obj !== 'function')) { return; }
+        var nxt = obj[chain[i]];
+        if (nxt === null || (typeof nxt !== 'object' && typeof nxt !== 'function')) {
+            try { obj[chain[i]] = {}; } catch (e) { return; }
+            nxt = obj[chain[i]];
+        }
+        obj = nxt;
+    }
+    var prop = chain[chain.length - 1];
+    var val = parseVal(arg2);
+    try {
+        Object.defineProperty(obj, prop, { value: val, writable: true, configurable: true });
+    } catch (e) {
+        try { obj[prop] = val; } catch (e2) {}
+    }
+}
+
+===aopr.js abort-on-property-read.js
+function tvbAopr(arg1 = '') {
+    if (arg1 === '') { return; }
+    var chain = arg1.split('.');
+    var obj = window;
+    for (var i = 0; i < chain.length - 1; i++) {
+        obj = obj[chain[i]];
+        if (obj === null || (typeof obj !== 'object' && typeof obj !== 'function')) { return; }
+    }
+    var prop = chain[chain.length - 1];
+    var backing;
+    try { backing = obj[prop]; } catch (e) { backing = undefined; }
+    try {
+        Object.defineProperty(obj, prop, {
+            get: function () { throw new ReferenceError('Adblock: ' + arg1); },
+            set: function (v) { backing = v; },
+            configurable: true
+        });
+    } catch (e) {}
+}
+
+===aopw.js abort-on-property-write.js
+function tvbAopw(arg1 = '') {
+    if (arg1 === '') { return; }
+    var chain = arg1.split('.');
+    var obj = window;
+    for (var i = 0; i < chain.length - 1; i++) {
+        obj = obj[chain[i]];
+        if (obj === null || (typeof obj !== 'object' && typeof obj !== 'function')) { return; }
+    }
+    var prop = chain[chain.length - 1];
+    var backing;
+    try { backing = obj[prop]; } catch (e) { backing = undefined; }
+    try {
+        Object.defineProperty(obj, prop, {
+            get: function () { return backing; },
+            set: function () { throw new ReferenceError('Adblock: ' + arg1); },
+            configurable: true
+        });
+    } catch (e) {}
+}
+
+===aost.js abort-on-stack-trace.js
+function tvbAost(arg1 = '', arg2 = '') {
+    if (arg1 === '' || arg2 === '') { return; }
+    var re = null;
+    try { re = new RegExp(arg2); } catch (e) { return; }
+    var chain = arg1.split('.');
+    var obj = window;
+    for (var i = 0; i < chain.length - 1; i++) {
+        obj = obj[chain[i]];
+        if (obj === null || (typeof obj !== 'object' && typeof obj !== 'function')) { return; }
+    }
+    var prop = chain[chain.length - 1];
+    var backing;
+    try { backing = obj[prop]; } catch (e) { backing = undefined; }
+    function hit() {
+        try { return re.test(new Error().stack || ''); } catch (e) { return false; }
+    }
+    try {
+        Object.defineProperty(obj, prop, {
+            get: function () { if (hit()) { throw new ReferenceError('Adblock'); } return backing; },
+            set: function (v) { if (hit()) { throw new ReferenceError('Adblock'); } backing = v; },
+            configurable: true
+        });
+    } catch (e) {}
+}
+
+===acs.js abort-current-script.js abort-current-inline-script.js
+function tvbAcs(arg1 = '', arg2 = '', arg3 = '') {
+    if (arg1 === '') { return; }
+    var chain = arg1.split('.');
+    var obj = window;
+    for (var i = 0; i < chain.length - 1; i++) {
+        obj = obj[chain[i]];
+        if (obj === null || (typeof obj !== 'object' && typeof obj !== 'function')) { return; }
+    }
+    var prop = chain[chain.length - 1];
+    var backing;
+    try { backing = obj[prop]; } catch (e) { backing = undefined; }
+    try {
+        Object.defineProperty(obj, prop, {
+            get: function () {
+                if (arg2 === '') { throw new ReferenceError('Adblock'); }
+                var cs = null;
+                try { cs = document.currentScript; } catch (e) {}
+                if (cs) {
+                    var t = '';
+                    try { t = cs.textContent || ''; } catch (e) {}
+                    if (t && t.indexOf(arg2) !== -1) { throw new ReferenceError('Adblock'); }
+                }
+                return backing;
+            },
+            set: function (v) { backing = v; },
+            configurable: true
+        });
+    } catch (e) {}
+}
+
+===aeld.js addEventListener-defuser.js prevent-addEventListener.js prevent-events.js
+function tvbAeld(arg1 = '', arg2 = '') {
+    var typeRe = null;
+    try { if (arg1 !== '') { typeRe = new RegExp(arg1); } } catch (e) { return; }
+    var orig = null;
+    try { orig = EventTarget.prototype.addEventListener; } catch (e) { orig = null; }
+    if (!orig) { return; }
+    EventTarget.prototype.addEventListener = function (type, listener, opts) {
+        try {
+            var t = String(type);
+            if (typeRe ? typeRe.test(t) : true) {
+                var blocked = arg2 === '';
+                if (!blocked && listener) {
+                    var s = '';
+                    try { s = String(listener); } catch (e) {}
+                    if (s.indexOf(arg2) !== -1) { blocked = true; }
+                }
+                if (!blocked && arg2 !== '' && this && typeof this.matches === 'function') {
+                    try { if (this.matches(arg2)) { blocked = true; } } catch (e) {}
+                }
+                if (blocked) { return; }
+            }
+        } catch (e) {}
+        return orig.call(this, type, listener, opts);
+    };
+}
+
+===nostif.js nost.js no-setTimeout-if.js prevent-setTimeout.js
+function tvbNostif(arg1 = '', arg2 = '') {
+    var srcRe = null, delayRe = null;
+    try { if (arg1 !== '') { srcRe = new RegExp(arg1); } } catch (e) { return; }
+    try { if (arg2 !== '' && arg2 !== '*') { delayRe = new RegExp(arg2); } } catch (e) { return; }
+    var orig = window.setTimeout;
+    window.setTimeout = function (fn, delay) {
+        try {
+            var sOk = !srcRe || srcRe.test(String(fn));
+            var dOk = !delayRe || delayRe.test(String(delay === undefined ? '' : delay));
+            if (sOk && dOk) { return 0; }
+        } catch (e) {}
+        return orig.apply(window, arguments);
+    };
+}
+
+===nosiif.js nosi.js no-setInterval-if.js prevent-setInterval.js
+function tvbNosiif(arg1 = '', arg2 = '') {
+    var srcRe = null, delayRe = null;
+    try { if (arg1 !== '') { srcRe = new RegExp(arg1); } } catch (e) { return; }
+    try { if (arg2 !== '' && arg2 !== '*') { delayRe = new RegExp(arg2); } } catch (e) { return; }
+    var orig = window.setInterval;
+    window.setInterval = function (fn, delay) {
+        try {
+            var sOk = !srcRe || srcRe.test(String(fn));
+            var dOk = !delayRe || delayRe.test(String(delay === undefined ? '' : delay));
+            if (sOk && dOk) { return 0; }
+        } catch (e) {}
+        return orig.apply(window, arguments);
+    };
+}
+
+===nowoif.js nowo.js no-window-open-if.js prevent-window-open.js window.open-defuser.js
+function tvbNowoif(arg1 = '', arg2 = '') {
+    var re = null;
+    try { if (arg1 !== '') { re = new RegExp(arg1); } } catch (e) { return; }
+    var fake = {
+        closed: true,
+        close: function () {},
+        postMessage: function () {},
+        focus: function () {},
+        blur: function () {},
+        print: function () {},
+        opener: null,
+        location: { href: '', replace: function () {} }
+    };
+    window.open = function (url) {
+        try {
+            var u = String(url || '');
+            if (re ? re.test(u) : true) { return fake; }
+        } catch (e) {}
+        return null;
+    };
+}
+
+===nofetchif.js no-fetch-if.js
+function tvbNofetchif(arg1 = '') {
+    if (typeof window.fetch !== 'function') { return; }
+    var re = null;
+    try { if (arg1 !== '') { re = new RegExp(arg1); } } catch (e) { return; }
+    var orig = window.fetch;
+    window.fetch = function (input) {
+        try {
+            var u = '';
+            if (typeof input === 'string') { u = input; }
+            else if (input && input.url) { u = String(input.url); }
+            if (re ? re.test(u) : true) {
+                return Promise.resolve({
+                    ok: true, status: 200, statusText: 'OK', url: u, headers: {},
+                    text: function () { return Promise.resolve(''); },
+                    json: function () { return Promise.resolve({}); }
+                });
+            }
+        } catch (e) {}
+        return orig.apply(window, arguments);
+    };
+}
+
+===noxhrif.js no-xhr-if.js
+function tvbNoxhrif(arg1 = '') {
+    var re = null;
+    try { if (arg1 !== '') { re = new RegExp(arg1); } } catch (e) { return; }
+    var XO = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url) {
+        try {
+            var u = String(url || '');
+            if (re ? re.test(u) : true) {
+                var self = this;
+                setTimeout(function () {
+                    try {
+                        self.readyState = 4;
+                        self.status = 0;
+                        self.responseText = '';
+                        self.dispatchEvent(new Event('readystatechange'));
+                        self.dispatchEvent(new Event('error'));
+                        self.dispatchEvent(new Event('loadend'));
+                    } catch (e) {}
+                }, 1);
+                return;
+            }
+        } catch (e) {}
+        return XO.apply(this, arguments);
+    };
+}
+
+===json-prune.js
+function tvbJsonPrune(arg1 = '', arg2 = '', arg3 = '') {
+    if (arg1 === '') { return; }
+    var paths = arg1.split(/[\s,]+/).filter(function (s) { return s !== ''; });
+    var except = arg2.split(/[\s,]+/).filter(function (s) { return s !== ''; });
+    function prune(obj, path) {
+        var parts = path.split('.');
+        var cur = obj;
+        for (var i = 0; i < parts.length - 1; i++) {
+            if (cur === null || cur === undefined || typeof cur !== 'object') { return; }
+            cur = cur[parts[i]];
+        }
+        if (cur !== null && cur !== undefined && typeof cur === 'object') {
+            try { delete cur[parts[parts.length - 1]]; } catch (e) {}
+        }
+    }
+    function hasExcept(obj) {
+        for (var i = 0; i < except.length; i++) {
+            var parts = except[i].split('.');
+            var cur = obj;
+            var found = true;
+            for (var j = 0; j < parts.length; j++) {
+                if (cur === null || cur === undefined || typeof cur !== 'object' || !(parts[j] in cur)) {
+                    found = false;
+                    break;
+                }
+                cur = cur[parts[j]];
+            }
+            if (found) { return true; }
+        }
+        return false;
+    }
+    var origParse = JSON.parse;
+    JSON.parse = function (text, reviver) {
+        var obj = origParse.apply(JSON, arguments);
+        try {
+            if (obj !== null && obj !== undefined && typeof obj === 'object' && !hasExcept(obj)) {
+                for (var i = 0; i < paths.length; i++) { prune(obj, paths[i]); }
+            }
+        } catch (e) {}
+        return obj;
+    };
+}
+
+===noeval.js
+function tvbNoeval() {
+    try { window.eval = function () { return undefined; }; } catch (e) {}
+    try { window.execScript = undefined; } catch (e) {}
+}
+
+===nowebrtc.js
+function tvbNowebrtc() {
+    try {
+        if (window.RTCPeerConnection !== undefined) { window.RTCPeerConnection = undefined; }
+        if (window.webkitRTCPeerConnection !== undefined) { window.webkitRTCPeerConnection = undefined; }
+        if (window.mozRTCPeerConnection !== undefined) { window.mozRTCPeerConnection = undefined; }
+        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+            navigator.mediaDevices.getUserMedia = function () {
+                return Promise.reject(new Error('Adblock'));
+            };
+        }
+    } catch (e) {}
+}
+
+===rmnt.js remove-node-text.js
+function tvbRmnt(arg1 = '', arg2 = '') {
+    if (arg1 === '' || arg2 === '') { return; }
+    var re = null;
+    try { re = new RegExp(arg2); } catch (e) { return; }
+    var running = false;
+    function sweep() {
+        if (running) { return; }
+        running = true;
+        try {
+            var nodes = document.querySelectorAll(arg1);
+            for (var i = 0; i < nodes.length; i++) {
+                var n = nodes[i];
+                var t = '';
+                try { t = n.textContent || ''; } catch (e) {}
+                if (t && re.test(t)) {
+                    var p = n.parentNode;
+                    if (p) { p.removeChild(n); }
+                }
+            }
+        } catch (e) {}
+        running = false;
+    }
+    sweep();
+    if (typeof MutationObserver !== 'undefined') {
+        try {
+            new MutationObserver(sweep).observe(document, { childList: true, subtree: true });
+        } catch (e) {}
+    }
+}
+
+===nano-sib.js
+function tvbNanoSib(arg1 = '', arg2 = '') {
+    var re = null;
+    try { if (arg1 !== '') { re = new RegExp(arg1); } } catch (e) { return; }
+    var orig = window.setInterval;
+    window.setInterval = function (fn, delay) {
+        try {
+            var sOk = !re || re.test(String(fn));
+            if (sOk) { return 0; }
+        } catch (e) {}
+        return orig.apply(window, arguments);
+    };
+}
+
+===nano-stb.js
+function tvbNanoStb(arg1 = '', arg2 = '') {
+    var re = null, dRe = null;
+    try { if (arg1 !== '') { re = new RegExp(arg1); } } catch (e) { return; }
+    try { if (arg2 !== '' && arg2 !== '*') { dRe = new RegExp(arg2); } } catch (e) { return; }
+    var orig = window.setTimeout;
+    window.setTimeout = function (fn, delay) {
+        try {
+            var sOk = !re || re.test(String(fn));
+            var dOk = !dRe || dRe.test(String(delay === undefined ? '' : delay));
+            if (sOk && dOk) { return 0; }
+        } catch (e) {}
+        return orig.apply(window, arguments);
+    };
+}
+
+===ra.js remove-attr.js
+function tvbRa(arg1 = '', arg2 = '') {
+    if (arg1 === '') { return; }
+    var attrs = arg1.split('|');
+    var selRe = null;
+    try { if (arg2 !== '') { selRe = new RegExp(arg2); } } catch (e) { return; }
+    var running = false;
+    function sweep() {
+        if (running) { return; }
+        running = true;
+        try {
+            var nodes = document.querySelectorAll('*');
+            for (var i = 0; i < nodes.length; i++) {
+                var n = nodes[i];
+                if (!n.hasAttribute) { continue; }
+                for (var j = 0; j < attrs.length; j++) {
+                    if (!n.hasAttribute(attrs[j])) { continue; }
+                    if (selRe) {
+                        var s = '';
+                        try { s = n.outerHTML || ''; } catch (e) {}
+                        if (!selRe.test(s)) { continue; }
+                    }
+                    try { n.removeAttribute(attrs[j]); } catch (e) {}
+                }
+            }
+        } catch (e) {}
+        running = false;
+    }
+    sweep();
+    if (typeof MutationObserver !== 'undefined') {
+        try {
+            new MutationObserver(sweep).observe(document, { childList: true, subtree: true });
+        } catch (e) {}
+    }
+}
+
+===nobab.js bab-defuser.js
+function tvbNobab() {
+    var names = ['BlockAdBlock', 'blockAdBlock', 'babasbm', 'fuckAdBlock', 'FuckAdBlock', 'AdBlockDetector'];
+    for (var i = 0; i < names.length; i++) {
+        try {
+            Object.defineProperty(window, names[i], {
+                get: function () {
+                    return function () {
+                        return {
+                            on: function () { return this; },
+                            setOption: function () { return this; },
+                            detect: function () { return false; },
+                            emitEvent: function () {}
+                        };
+                    };
+                },
+                set: function () {},
+                configurable: true
+            });
+        } catch (e) {}
+    }
+}
