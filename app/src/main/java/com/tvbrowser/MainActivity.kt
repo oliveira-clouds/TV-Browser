@@ -1112,7 +1112,7 @@ class MainActivity : Activity() {
                 "if(f){if(typeof f.requestSubmit==='function'){try{f.requestSubmit();return;}catch(e){}}" +
                 "var ev=new Event('submit',{bubbles:true,cancelable:true});" +
                 "if(f.dispatchEvent(ev)&&typeof f.submit==='function'){f.submit();return;}" +
-                "var btn=f.querySelector('button[type=\"submit\"],input[type=\"submit\"],button:not([type=\"button\"]));' +
+                "var btn=f.querySelector('button[type=submit],input[type=submit],button:not([type=button])');" +
                 "if(btn){btn.click();return;}}" +
                 "var root=a.closest?a.closest('ytd-searchbox,form,[role=\"search\"]'):null;" +
                 "if(root){var sb=root.querySelector('#search-icon-legacy,button[type=\"submit\"],button[aria-label]');if(sb)sb.click();}" +
@@ -1958,7 +1958,7 @@ class MainActivity : Activity() {
                 "if(f){if(typeof f.requestSubmit==='function'){try{f.requestSubmit();return;}catch(e){}}" +
                 "var ev=new Event('submit',{bubbles:true,cancelable:true});" +
                 "if(f.dispatchEvent(ev)&&typeof f.submit==='function'){f.submit();return;}" +
-                "var btn=f.querySelector('button[type=\"submit\"],input[type=\"submit\"],button:not([type=\"button\"]));' +
+                "var btn=f.querySelector('button[type=submit],input[type=submit],button:not([type=button])');" +
                 "if(btn){btn.click();return;}}" +
                 "var root=a.closest?a.closest('ytd-searchbox,form,[role=\"search\"]'):null;" +
                 "if(root){var sb=root.querySelector('#search-icon-legacy,button[type=\"submit\"],button[aria-label]');if(sb)sb.click();}};" +
