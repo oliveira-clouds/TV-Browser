@@ -2,6 +2,7 @@ package com.tvbrowser
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,6 +13,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
@@ -29,6 +31,7 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -88,6 +91,7 @@ private object BrowserPrefs {
     private const val KEY_ADBLOCK = "adblock_enabled"
     private const val KEY_NATIVE_PLAYER = "native_player_enabled"
     private const val KEY_DESKTOP = "desktop_mode"
+    private const val KEY_ANON = "anonymous_mode"
     val ioExecutor = Executors.newSingleThreadExecutor()
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
@@ -100,6 +104,9 @@ private object BrowserPrefs {
 
     fun isDesktopMode(ctx: Context) = p(ctx).getBoolean(KEY_DESKTOP, false)
     fun setDesktopMode(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean(KEY_DESKTOP, v).apply()
+
+    fun isAnonymous(ctx: Context) = p(ctx).getBoolean(KEY_ANON, false)
+    fun setAnonymous(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean(KEY_ANON, v).apply()
 }
 
 private object IconStore {
@@ -405,6 +412,7 @@ class MainActivity : Activity() {
     @Volatile private var adblockEnabled = true
     @Volatile private var nativePlayerEnabled = true
     @Volatile private var desktopMode = false
+    @Volatile private var anonymousMode = false
     @Volatile private var activeAutocompleteQuery = ""
 
     private var currentTitle = ""
@@ -578,6 +586,7 @@ class MainActivity : Activity() {
         adblockEnabled = BrowserPrefs.isAdblockEnabled(this)
         nativePlayerEnabled = BrowserPrefs.isNativePlayerEnabled(this)
         desktopMode = BrowserPrefs.isDesktopMode(this)
+        anonymousMode = BrowserPrefs.isAnonymous(this)
 
         root = FrameLayout(this).apply { setBackgroundColor(0xFF060D1C.toInt()) }
         browserColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -606,9 +615,31 @@ class MainActivity : Activity() {
         }
         defaultUserAgent = wv.settings.userAgentString ?: ""
         applyUserAgent()
+        applyAnonymousSettings()
 
         wv.setBackgroundColor(0xFF060D1C.toInt())
         wv.addJavascriptInterface(WebBridge(), "TVB")
+
+        // Downloads: delega ao gerenciador do sistema (sem permissões extras) —
+        // notificação de progresso e arquivo salvo na pasta Download.
+        wv.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+            if (!url.startsWith("http", true)) {
+                Toast.makeText(this, "Tipo de download não suportado", Toast.LENGTH_SHORT).show()
+                return@setDownloadListener
+            }
+            runCatching {
+                val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                val req = DownloadManager.Request(Uri.parse(url))
+                    .setTitle(name)
+                    .setDescription("TV Browser")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+                (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+                Toast.makeText(this, "Download iniciado: $name", Toast.LENGTH_LONG).show()
+            }.onFailure {
+                Toast.makeText(this, "Não foi possível iniciar o download", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
@@ -657,7 +688,7 @@ class MainActivity : Activity() {
                     currentUrl = url
                     currentTitle = view?.title ?: currentTitle
                     updateTopBar()
-                    if (!isReload && url.startsWith("http", true) && !isAdNavigation(url)) {
+                    if (!anonymousMode && !isReload && url.startsWith("http", true) && !isAdNavigation(url)) {
                         HistoryStore.add(this@MainActivity, currentTitle, url)
                     }
                 }
@@ -667,7 +698,7 @@ class MainActivity : Activity() {
                 currentTitle = v.title ?: ""
                 updateTopBar()
                 if (url.startsWith("http", true)) {
-                    if (!isAdNavigation(url)) {
+                    if (!anonymousMode && !isAdNavigation(url)) {
                         HistoryStore.add(this@MainActivity, currentTitle, url)
                         extractPageFaviconUrl(url)
                     }
@@ -1177,6 +1208,14 @@ class MainActivity : Activity() {
         val target = if (desktopMode) DESKTOP_UA else defaultUserAgent
         wv.settings.userAgentString = target
         userAgent = wv.settings.userAgentString ?: target
+    }
+
+    /** Efeitos do modo anônimo: sem cache em disco e sem salvar dados de formulário. */
+    private fun applyAnonymousSettings() {
+        wv.settings.cacheMode =
+            if (anonymousMode) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+        @Suppress("DEPRECATION")
+        wv.settings.saveFormData = !anonymousMode
     }
 
     private fun resetPageStreams() {
@@ -1834,6 +1873,28 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
                 )
                 menuList.addView(
+                    menuItemButton(
+                        "Modo Anônimo: ${if (anonymousMode) "ATIVADO" else "DESATIVADO"}",
+                        "Não grava histórico, cookies nem cache desta sessão",
+                        accent = anonymousMode
+                    ) {
+                        anonymousMode = !anonymousMode
+                        BrowserPrefs.setAnonymous(this, anonymousMode)
+                        applyAnonymousSettings()
+                        if (!anonymousMode) {
+                            runCatching {
+                                CookieManager.getInstance().removeAllCookies(null)
+                                CookieManager.getInstance().flush()
+                                WebStorage.getInstance().deleteAllData()
+                                wv.clearCache(true)
+                            }
+                            Toast.makeText(this, "Dados da sessão anônima descartados", Toast.LENGTH_SHORT).show()
+                        }
+                        renderMenuContent()
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                )
+                menuList.addView(
                     menuItemButton("Ir para Página Inicial", "Abre o painel principal com favoritos e histórico") {
                         hideMenu()
                         wv.loadUrl(HOME_URL)
@@ -2262,6 +2323,14 @@ class MainActivity : Activity() {
         handler.removeCallbacksAndMessages(null)
         probeExecutor.shutdownNow()
         cursor.stopAll()
+        if (anonymousMode) {
+            runCatching {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                WebStorage.getInstance().deleteAllData()
+                wv.clearCache(true)
+            }
+        }
         wv.destroy()
     }
 }
