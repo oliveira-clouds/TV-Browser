@@ -1479,6 +1479,7 @@ class MainActivity : Activity() {
         topBar.visibility = View.GONE
         menuPanel.visibility = View.GONE
         cursor.targetView = target
+        cursor.precisionMode = true
         cursor.visibility = View.VISIBLE
         cursor.bringToFront()
         Toast.makeText(this, "Use as setas e OK no player • BACK para sair", Toast.LENGTH_SHORT).show()
@@ -1487,6 +1488,7 @@ class MainActivity : Activity() {
     private fun leaveWebFullscreenCursor() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         cursor.targetView = null
+        cursor.precisionMode = false
         cursor.visibility = View.VISIBLE
         cursor.bringToFront()
         updateTopBar()
@@ -2316,6 +2318,18 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         cursor.stopAll()
+        wv.onPause()
+    }
+
+    /** Aparelhos com pouca RAM: libera o que dá quando o sistema pede memória. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            probedUrls.clear()
+            blockedCount.set(0)
+            @Suppress("DEPRECATION")
+            runCatching { wv.freeMemory() }
+        }
     }
 
     override fun onDestroy() {
