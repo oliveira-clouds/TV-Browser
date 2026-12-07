@@ -3,6 +3,7 @@
 use adblock::engine::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
+use adblock::resources::{Resource, ResourceType};
 use jni::objects::{JObject, JObjectArray, JString};
 use jni::sys::{jboolean, jsize, jstring};
 use jni::JNIEnv;
@@ -53,7 +54,57 @@ fn count_rules(paths: &[String]) -> usize {
     n
 }
 
-/// init(snapshot, filter_paths[]) -> true. Caminho rápido: desserializa o
+/// Parseia o arquivo de scriptlets (assets/scriptlets.js copiado para filesDir
+/// pelo Kotlin). Formato: linha `===nome.js alias1.js ...` seguida do corpo JS
+/// (multi-linha) até o próximo header. O Resource.content exige base64, então
+/// o corpo é codificado aqui no carregamento.
+fn push_resource(out: &mut Vec<Resource>, name: String, aliases: Vec<String>, body: String) {
+    use base64::Engine as _;
+    out.push(Resource {
+        name,
+        aliases,
+        kind: ResourceType::Template,
+        content: base64::engine::general_purpose::STANDARD.encode(body.as_bytes()),
+        dependencies: Vec::new(),
+        permission: Default::default(),
+    });
+}
+
+fn parse_scriptlet_resources(text: &str) -> Vec<Resource> {
+    let mut out = Vec::new();
+    let mut name = String::new();
+    let mut aliases: Vec<String> = Vec::new();
+    let mut body = String::new();
+    for line in text.lines() {
+        let t = line.trim_end();
+        if t.is_empty() {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("===") {
+            if !name.is_empty() && !body.is_empty() {
+                push_resource(
+                    &mut out,
+                    std::mem::take(&mut name),
+                    std::mem::take(&mut aliases),
+                    std::mem::take(&mut body),
+                );
+            }
+            let mut it = rest.split_whitespace();
+            name = it.next().unwrap_or("").to_string();
+            aliases = it.map(|s| s.to_string()).collect();
+            body.clear();
+        } else if !name.is_empty() {
+            body.push_str(t);
+            body.push('\n');
+        }
+    }
+    if !name.is_empty() && !body.is_empty() {
+        push_resource(&mut out, name, aliases, body);
+    }
+    out
+}
+
+/// init(snapshot, filter_paths[], resources_path) -> true. Caminho rápido: desserializa o
 /// snapshot; senão reconstrói o motor a partir das listas e regrava o snapshot.
 #[no_mangle]
 pub extern "system" fn Java_com_tvbrowser_Adblock_jniInit(
@@ -61,8 +112,10 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniInit(
     _this: JObject,
     snapshot: JString,
     filters: JObjectArray,
+    resources: JString,
 ) -> jboolean {
     let snap_path = txt(&mut env, &snapshot);
+    let res_path = txt(&mut env, &resources);
 
     // caminhos das listas (lidos sempre: a contagem de regras vale também no
     // caminho rápido do snapshot)
@@ -93,6 +146,15 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniInit(
         }
         engine = Engine::new_with_filter_set(set);
         let _ = std::fs::write(&snap_path, engine.serialize());
+    }
+
+    // Os resources (corpos JS dos scriptlets) não fazem parte do snapshot:
+    // registramos sempre, tanto no caminho rápido quanto na reconstrução.
+    let scriptlets = std::fs::read_to_string(&res_path)
+        .map(|t| parse_scriptlet_resources(&t))
+        .unwrap_or_default();
+    if !scriptlets.is_empty() {
+        engine.use_resources(scriptlets);
     }
 
     match ENGINE.lock() {
