@@ -22,7 +22,7 @@ object Adblock {
 
     init { System.loadLibrary("rustcore") }
 
-    private external fun jniInit(snapshot: String, filters: Array<String>): Boolean
+    private external fun jniInit(snapshot: String, filters: Array<String>, resources: String): Boolean
     private external fun jniCheck(url: String, source: String, type: String): Boolean
     private external fun jniCosmetic(url: String): String?
     private external fun jniGeneric(url: String, classes: String, ids: String): String?
@@ -34,6 +34,12 @@ object Adblock {
 
     private fun initLists(ctx: Context) {
         val d = dir(ctx); d.mkdirs()
+        val res = File(ctx.filesDir, "scriptlets.js")
+        runCatching {
+            if (!res.exists() || res.length() == 0L) {
+                ctx.assets.open("scriptlets.js").use { i -> res.outputStream().use { i.copyTo(it) } }
+            }
+        }
         val files = sources.keys.map { n ->
             val f = File(d, n)
             if (!f.exists() || f.length() == 0L) runCatching {
@@ -41,7 +47,7 @@ object Adblock {
             }
             f
         }
-        runCatching { jniInit(File(ctx.filesDir, "engine.bin").path, files.map { it.path }.toTypedArray()) }
+        runCatching { jniInit(File(ctx.filesDir, "engine.bin").path, files.map { it.path }.toTypedArray(), res.path) }
     }
 
     /** Re-baixa as listas uma vez por dia; se algo mudou, reconstrói o motor. */
