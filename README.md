@@ -23,7 +23,9 @@ favoritos com ícones, histórico, limpeza e player nativo. APK ~6–9 MB, Andro
 - Histórico com horário; limpeza de histórico, cache e cookies em um menu próprio
 - Configurações: Adblock ligado/desligado, Player Nativo Automático e Modo Desktop
 - Busca por voz no botão de microfone do controle (quando o aparelho tem serviço de voz)
+- Downloads delegados ao gerenciador do sistema: notificação de progresso e arquivo salvo na pasta Download
 - Modo Desktop solicita a versão PC dos sites
+- Modo Anônimo nas Configurações: não grava histórico, cookies nem cache da sessão
 
 ### Player nativo
 - Stack oficial Android TV (Media3 + Leanback): controles de transporte, timeline e botões
