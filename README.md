@@ -69,3 +69,5 @@ No player: ←/→ ±15 s, "Tela: Ajustar/Preencher" entre os botões secundári
 - DRM (Globoplay pago etc.) não funciona em WebView — conteúdo aberto funciona
 - Redirecionamentos de uBO (`$redirect`) não são suportados
 - A busca por voz depende de serviço de reconhecimento instalado no aparelho
+
+
