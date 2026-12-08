@@ -14,6 +14,8 @@ favoritos com ícones, histórico, limpeza e player nativo. APK ~6–9 MB, Andro
 - Contador de anúncios bloqueados na página atual (menu → Configurações)
 - Scriptlets uBO (`##+js`): executa os 19 principais (set-constant, aopr, aeld,
   json-prune, nowoif etc.) com os corpos embutidos no app e injetados pelo engine
+- Anúncios no player do YouTube: botão "Pular" clicado sozinho, banners escondidos
+  e anúncios sem botão de pular acelerados (16×, sem som) até acabarem
 
 ### Navegação estilo TV (10-foot)
 - **Cursor de mouse virtual a 60 fps**: setas movem o ponteiro, OK clica, hover real
@@ -58,7 +60,7 @@ No player: ←/→ ±15 s, "Tela: Ajustar/Preencher" entre os botões secundári
 
 ## Limitações conhecidas
 
-- Anúncios dentro do player do YouTube não são bloqueáveis (os da página sim)
+- Anúncios do player do YouTube sem botão "Pular" são acelerados, não removidos
 - DRM (Globoplay pago etc.) não funciona em WebView — conteúdo aberto funciona
 - Redirecionamentos de uBO (`$redirect`) não são suportados
 - A busca por voz depende de serviço de reconhecimento instalado no aparelho
