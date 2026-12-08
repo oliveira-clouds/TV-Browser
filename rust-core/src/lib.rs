@@ -13,6 +13,10 @@ use std::sync::Mutex;
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 static RULES: AtomicUsize = AtomicUsize::new(0);
 
+/// Corpo JS do script dedicado aos anúncios do player do YouTube
+/// (bloco ===yt-player-ads.js do asset, decodificado no jniInit).
+static YT_JS: Mutex<Option<String>> = Mutex::new(None);
+
 fn txt(env: &mut JNIEnv, j: &JString) -> String {
     env.get_string(j).map(String::from).unwrap_or_default()
 }
@@ -153,6 +157,18 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniInit(
     let scriptlets = std::fs::read_to_string(&res_path)
         .map(|t| parse_scriptlet_resources(&t))
         .unwrap_or_default();
+
+    if let Some(r) = scriptlets.iter().find(|r| r.name == "yt-player-ads.js") {
+        use base64::Engine as _;
+        if let Ok(b) = base64::engine::general_purpose::STANDARD.decode(&r.content) {
+            if let Ok(s) = String::from_utf8(b) {
+                if let Ok(mut g) = YT_JS.lock() {
+                    *g = Some(s);
+                }
+            }
+        }
+    }
+
     if !scriptlets.is_empty() {
         engine.use_resources(scriptlets);
     }
@@ -226,6 +242,20 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniCosmetic(
     let url = txt(&mut env, &url);
     let r = engine.url_cosmetic_resources(&url);
 
+    // Anúncios do player do YouTube: script dedicado anexado ao JS injetado
+    // nas páginas do YouTube (o engine não conhece essas regras).
+    let mut js = r.injected_script;
+    let lower = url.to_lowercase();
+    if lower.contains("youtube.com") || lower.contains("youtu.be") {
+        if let Ok(g) = YT_JS.lock() {
+            if let Some(body) = g.as_ref() {
+                js.push_str("\ntry{\n");
+                js.push_str(body);
+                js.push_str("\n}catch(e){}\n");
+            }
+        }
+    }
+
     let mut json = String::from("{\"hide\":[");
     for (i, s) in r.hide_selectors.iter().enumerate() {
         if i > 0 {
@@ -236,7 +266,7 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniCosmetic(
         json.push('"');
     }
     json.push_str("],\"js\":\"");
-    json.push_str(&esc(&r.injected_script));
+    json.push_str(&esc(&js));
     json.push_str("\"}");
     jstr(&mut env, json)
 }
