@@ -63,7 +63,7 @@ private val VIDEO_EXT = Regex("\\.(mp4|m3u8|webm|mkv|mpd|avi|mov|ts|m4v)([?#].*)
 private val STREAM_EXT = Regex("\\.(m3u8|mpd|mp4|mkv|webm)([?#].*)?$", RegexOption.IGNORE_CASE)
 private val SEGMENT_OR_STATIC = Regex("\\.(ts|m4s|aac|vtt|srt|js|mjs|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|json|xml|html?)([?#].*)?$", RegexOption.IGNORE_CASE)
 private val CANDIDATE_HINT = Regex("(m3u8|mpd|hls|dash|manifest|master|playlist|stream|live|vod|chunklist)", RegexOption.IGNORE_CASE)
-private val KNOWN_AD_HOST_OR_PATH = Regex("(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google|popads\\.net|popcash\\.net|propellerads|exoclick|juicyads|trafficjunky|adsterra|monetag|taboola\\.com|outbrain\\.com|/pagead/)", RegexOption.IGNORE_CASE)
+private val KNOWN_AD_HOST_OR_PATH = Regex("(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google|popads\\.net|popcash\\.net|propellerads|exoclick|juicyads|trafficjunky|adsterra|monetag|taboola\\.com|outbrain\\.com|/pagead/|/api/stats/ads|/get_midroll_info|adformat=)", RegexOption.IGNORE_CASE)
 private val EMPTY_BYTES = ByteArray(0)
 private const val HOME_URL = "file:///android_asset/home.html"
 private const val DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -619,6 +619,26 @@ class MainActivity : Activity() {
 
         wv.setBackgroundColor(0xFF060D1C.toInt())
         wv.addJavascriptInterface(WebBridge(), "TVB")
+
+        // Estrategia Brave: injeta o script de anuncios do YouTube no document
+        // start (antes dos scripts da pagina) quando o WebView suporta (107+).
+        // Em WebViews antigos o mesmo script roda via applyCosmetics no
+        // onPageStarted, com rede de seguranca interna (poda periodica).
+        runCatching {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
+                )
+            ) {
+                val ytJs = Adblock.ytDocStartJs(this)
+                if (ytJs.isNotBlank()) {
+                    androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                        wv,
+                        ytJs,
+                        setOf("https://youtube.com", "https://*.youtube.com")
+                    )
+                }
+            }
+        }
 
         // Downloads: delega ao gerenciador do sistema (sem permissões extras) —
         // notificação de progresso e arquivo salvo na pasta Download.
