@@ -36,9 +36,8 @@ object Adblock {
         val d = dir(ctx); d.mkdirs()
         val res = File(ctx.filesDir, "scriptlets.js")
         runCatching {
-            if (!res.exists() || res.length() == 0L) {
-                ctx.assets.open("scriptlets.js").use { i -> res.outputStream().use { i.copyTo(it) } }
-            }
+            // Copia sempre: atualizacoes do APK trazem scriptlets novos
+            ctx.assets.open("scriptlets.js").use { i -> res.outputStream().use { i.copyTo(it) } }
         }
         val files = sources.keys.map { n ->
             val f = File(d, n)
@@ -68,6 +67,20 @@ object Adblock {
         } }
         if (changed) { File(ctx.filesDir, "engine.bin").delete(); initLists(ctx) }
         runCatching { stamp.writeText("ok") }
+    }
+
+    /** Corpo JS do bloco ===yt-player-ads.js do asset, para injecao no document start. */
+    fun ytDocStartJs(ctx: Context): String {
+        val t = runCatching {
+            ctx.assets.open("scriptlets.js").bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+        val i = t.indexOf("===yt-player-ads.js")
+        if (i < 0) return ""
+        val start = t.indexOf('\n', i) + 1
+        if (start <= 0) return ""
+        val j = t.indexOf("\n===", start)
+        val end = if (j < 0) t.length else j + 1
+        return t.substring(start, end).trim()
     }
 
     fun check(url: String, source: String, type: String) =
