@@ -14,8 +14,13 @@ favoritos com ícones, histórico, limpeza e player nativo. APK ~6–9 MB, Andro
 - Contador de anúncios bloqueados na página atual (menu → Configurações)
 - Scriptlets uBO (`##+js`): executa os 19 principais (set-constant, aopr, aeld,
   json-prune, nowoif etc.) com os corpos embutidos no app e injetados pelo engine
-- Anúncios no player do YouTube: botão "Pular" clicado sozinho, banners escondidos
-  e anúncios sem botão de pular acelerados (16×, sem som) até acabarem
+- Anúncios no player do YouTube (estratégia Brave): as chaves de anúncio
+  (`adPlacements`/`adSlots`/`playerAds`) são podadas do JSON do player antes de o
+  player processar (trap do `ytInitialPlayerResponse`, `JSON.parse`, fetch/XHR de
+  `/youtubei/v1/player`) e endpoints de anúncio são bloqueados na rede; o script
+  roda no document start (WebView 107+). Rede de segurança para o que escapar:
+  botão "Pular" clicado sozinho, banners escondidos e anúncios sem pular
+  acelerados (16×, sem som) até acabarem
 
 ### Navegação estilo TV (10-foot)
 - **Cursor de mouse virtual a 60 fps**: setas movem o ponteiro, OK clica, hover real
@@ -60,9 +65,7 @@ No player: ←/→ ±15 s, "Tela: Ajustar/Preencher" entre os botões secundári
 
 ## Limitações conhecidas
 
-- Anúncios do player do YouTube sem botão "Pular" são acelerados, não removidos
+- A poda do JSON do player depende do formato atual do YouTube; se o formato mudar, resta a rede de segurança (pular/acelerar) até uma atualização das camadas
 - DRM (Globoplay pago etc.) não funciona em WebView — conteúdo aberto funciona
 - Redirecionamentos de uBO (`$redirect`) não são suportados
 - A busca por voz depende de serviço de reconhecimento instalado no aparelho
-
-

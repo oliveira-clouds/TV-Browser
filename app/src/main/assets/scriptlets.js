@@ -454,6 +454,154 @@ function tvbNobab() {
 (function () {
     if (window.__tvbYtAds) { return; }
     window.__tvbYtAds = 1;
+
+    var PRUNE = ['adPlacements', 'adSlots', 'playerAds', 'adSafetyReason'];
+
+    function dirty(o) {
+        if (!o || typeof o !== 'object') { return false; }
+        for (var i = 0; i < PRUNE.length; i++) {
+            if (o[PRUNE[i]] !== undefined) { return true; }
+        }
+        return false;
+    }
+
+    function clean(o) {
+        if (!o || typeof o !== 'object') { return o; }
+        for (var i = 0; i < PRUNE.length; i++) {
+            try { delete o[PRUNE[i]]; } catch (e) {}
+        }
+        return o;
+    }
+
+    function isAdUrl(u) {
+        u = String(u || '');
+        return u.indexOf('/pagead/') !== -1 ||
+            u.indexOf('/api/stats/ads') !== -1 ||
+            u.indexOf('/ptracking') !== -1 ||
+            u.indexOf('/player_204') !== -1 ||
+            u.indexOf('/get_midroll_info') !== -1 ||
+            u.indexOf('adformat=') !== -1 ||
+            u.indexOf('ad_type=') !== -1 ||
+            u.indexOf('doubleclick.net') !== -1 ||
+            u.indexOf('googlesyndication') !== -1 ||
+            u.indexOf('googleadservices') !== -1;
+    }
+
+    var origParse = JSON.parse;
+
+    // 1) Armadilha no document start: poda o player response na atribuicao
+    //    inline do HTML (antes do player consumir)
+    try {
+        var ypr = window.ytInitialPlayerResponse;
+        if (ypr && typeof ypr === 'object') { clean(ypr); }
+        Object.defineProperty(window, 'ytInitialPlayerResponse', {
+            configurable: true,
+            get: function () { return ypr; },
+            set: function (v) { ypr = clean(v); }
+        });
+    } catch (e) {}
+
+    // 2) JSON.parse: poda atualizacoes do player que passarem por parse
+    JSON.parse = function () {
+        var o = origParse.apply(JSON, arguments);
+        try { if (dirty(o)) { clean(o); } } catch (e) {}
+        return o;
+    };
+
+    // 3) fetch: bloqueia endpoints de anuncio e poda /youtubei/v1/player
+    if (typeof window.fetch === 'function' && typeof Response === 'function') {
+        var origFetch = window.fetch;
+        window.fetch = function () {
+            try {
+                var inp = arguments[0];
+                var u = (typeof inp === 'string') ? inp : (inp && inp.url) || '';
+                if (isAdUrl(u)) { return Promise.resolve(new Response()); }
+            } catch (e) {}
+            var p = origFetch.apply(this, arguments);
+            try {
+                var inp2 = arguments[0];
+                var url2 = (typeof inp2 === 'string') ? inp2 : (inp2 && inp2.url) || '';
+                if (url2.indexOf('/youtubei/v1/player') !== -1) {
+                    return p.then(function (resp) {
+                        try {
+                            if (!resp || !resp.ok || !resp.clone) { return resp; }
+                            return resp.clone().text().then(function (t) {
+                                try {
+                                    var o = origParse.call(JSON, t);
+                                    if (dirty(o)) {
+                                        clean(o);
+                                        return new Response(JSON.stringify(o), {
+                                            status: resp.status,
+                                            headers: { 'Content-Type': 'application/json' }
+                                        });
+                                    }
+                                } catch (e) {}
+                                return resp;
+                            });
+                        } catch (e) { return resp; }
+                    });
+                }
+            } catch (e) {}
+            return p;
+        };
+    }
+
+    // 4) XHR: bloqueia endpoints de anuncio e poda a resposta textual do player
+    try {
+        var origOpen = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function (m, u) {
+            try { this.__tvbUrl = String(u || ''); } catch (e) {}
+            return origOpen.apply(this, arguments);
+        };
+        var origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.send = function () {
+            var x = this;
+            try {
+                if (isAdUrl(x.__tvbUrl)) {
+                    setTimeout(function () {
+                        try {
+                            Object.defineProperty(x, 'readyState', { value: 4, configurable: true });
+                            Object.defineProperty(x, 'status', { value: 204, configurable: true });
+                            if (x.onreadystatechange) { x.onreadystatechange(); }
+                            if (x.onload) { x.onload(); }
+                        } catch (e) {}
+                    }, 1);
+                    return;
+                }
+                if (String(x.__tvbUrl || '').indexOf('/youtubei/v1/player') !== -1) {
+                    x.addEventListener('readystatechange', function () {
+                        try {
+                            if (x.readyState === 4 && typeof x.responseText === 'string' &&
+                                x.responseText.indexOf('"adPlacements"') !== -1) {
+                                var o = origParse.call(JSON, x.responseText);
+                                if (dirty(o)) {
+                                    clean(o);
+                                    var t = JSON.stringify(o);
+                                    Object.defineProperty(x, 'responseText', { value: t, configurable: true });
+                                    if (!x.responseType || x.responseType === 'text') {
+                                        Object.defineProperty(x, 'response', { value: t, configurable: true });
+                                    }
+                                }
+                            }
+                        } catch (e) {}
+                    });
+                }
+            } catch (e) {}
+            return origSend.apply(this, arguments);
+        };
+    } catch (e) {}
+
+    // 5) Rede de seguranca: poda cedo demais nos primeiros segundos (injecao
+    //    tardia perde a corrida contra o script inline)
+    var early = 0;
+    var earlyIv = setInterval(function () {
+        try {
+            if (dirty(window.ytInitialPlayerResponse)) { clean(window.ytInitialPlayerResponse); }
+        } catch (e) {}
+        if (++early > 100) { clearInterval(earlyIv); }
+    }, 60);
+
+    // 6) Cosmetico + pular/acelerar o que escapar (TV nao tem mouse para fechar)
     var SKIP = [
         '.ytp-skipAdButton',
         '.ytp-ad-skipButton',
@@ -475,20 +623,38 @@ function tvbNobab() {
         '.ytd-player-legacy-desktop-ad',
         '.ytd-ads-engagement-panel',
         'ytd-promoted-sparkles-web-renderer',
-        '.video-ads.ytp-ad-module .ytp-ad-module-text'
+        '.video-ads.ytp-ad-module .ytp-ad-module-text',
+        '#player-ads',
+        '#masthead-ad',
+        'ytd-ad-slot-renderer',
+        'ytd-in-feed-ad-layout-renderer',
+        'ytd-promoted-sparkles-text-search-renderer',
+        '.ytd-compact-promoted-video-renderer'
     ];
-    try {
-        var st = document.createElement('style');
-        st.textContent = HIDE.map(function (s) { return s + '{display:none!important;visibility:hidden!important}'; }).join('');
-        (document.head || document.documentElement).appendChild(st);
-    } catch (e) {}
+
+    function addStyle() {
+        try {
+            if (document.getElementById('__tvbYtStyle')) { return; }
+            var st = document.createElement('style');
+            st.id = '__tvbYtStyle';
+            st.textContent = HIDE.map(function (s) {
+                return s + '{display:none!important;visibility:hidden!important}';
+            }).join('');
+            (document.head || document.documentElement).appendChild(st);
+        } catch (e) {}
+    }
+    addStyle();
+    document.addEventListener('DOMContentLoaded', addStyle);
+
     function hasAd() {
         try {
             return !!document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting');
         } catch (e) { return false; }
     }
+
     function tick() {
         try {
+            if (dirty(window.ytInitialPlayerResponse)) { clean(window.ytInitialPlayerResponse); }
             var i, j, b;
             for (i = 0; i < SKIP.length; i++) {
                 b = document.querySelectorAll(SKIP[i]);
@@ -511,6 +677,7 @@ function tvbNobab() {
             }
         } catch (e) {}
     }
+
     var scheduled = 0;
     function scheduleTick() {
         if (scheduled) { return; }
