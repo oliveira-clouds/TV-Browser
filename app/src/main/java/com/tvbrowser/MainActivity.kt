@@ -555,11 +555,10 @@ class MainActivity : Activity() {
 
                 if (tryLaunchCapturedStream()) return@runOnUiThread
 
-                if (isYoutubePage(currentUrl)) {
-                    extractYoutubeStreamAndPlay()
-                } else {
-                    wv.evaluateJavascript("window.__tvbTryFs&&window.__tvbTryFs()", null)
-                }
+                // YouTube reproduz no player da pagina (com bloqueio de anuncios
+                // nos scriptlets); o player nativo fica so para videos diretos
+                // de outros sites — ele nao entende DASH do YouTube.
+                wv.evaluateJavascript("window.__tvbTryFs&&window.__tvbTryFs()", null)
             }
         }
 
@@ -1373,6 +1372,10 @@ class MainActivity : Activity() {
     }
 
     private fun tryLaunchCapturedStream(): Boolean {
+        // YouTube: reproducao fica sempre no player web. O sequestro nativo
+        // capturava streams de anuncios e URLs que expiram/nao combinam
+        // (video acelerado ou sem som, zoom esquisito e tela preta).
+        if (isYoutubePage(currentUrl)) return false
         if (!canAutoLaunchPlayer()) return false
         val s = lastStream
         if (s != null && !PlayerSession.hasFailed(s.url) && System.currentTimeMillis() - s.capturedAt < 120_000L) {
@@ -1386,36 +1389,6 @@ class MainActivity : Activity() {
             return true
         }
         return false
-    }
-
-    private fun extractYoutubeStreamAndPlay() {
-        wv.evaluateJavascript(
-            "(function(){try{var p=window.ytInitialPlayerResponse;if(!p||!p.streamingData)return '';" +
-                "var sd=p.streamingData;" +
-                "if(sd.hlsManifestUrl)return JSON.stringify({type:'hls',url:sd.hlsManifestUrl});" +
-                "var fmts=(sd.formats||[]).filter(function(f){return f.url&&f.mimeType&&f.mimeType.indexOf('video/mp4')>=0});" +
-                "fmts.sort(function(a,b){return (b.height||0)-(a.height||0)});" +
-                "if(fmts.length)return JSON.stringify({type:'mp4',url:fmts[0].url});" +
-                "return ''}catch(e){return ''}})()"
-        ) { res ->
-            val raw = res?.let {
-                try { org.json.JSONTokener(it).nextValue() as? String } catch (_: Throwable) { null }
-            }.orEmpty()
-            if (raw.isNotBlank()) {
-                try {
-                    val obj = JSONObject(raw)
-                    val u = obj.optString("url")
-                    val t = obj.optString("type", "mp4")
-                    if (u.startsWith("http") && !PlayerSession.hasFailed(u) && canAutoLaunchPlayer()) {
-                        launchNativePlayer(CapturedStream(u, t, currentUrl, originOf(currentUrl), System.currentTimeMillis()))
-                        return@evaluateJavascript
-                    }
-                } catch (_: Throwable) { }
-            }
-            if (!tryLaunchCapturedStream()) {
-                wv.evaluateJavascript("window.__tvbTryFs&&window.__tvbTryFs()", null)
-            }
-        }
     }
 
     private fun inferMime(url: String): String {
@@ -1437,6 +1410,25 @@ class MainActivity : Activity() {
 
     private fun isYoutubePage(url: String) =
         url.contains("youtube.com", true) || url.contains("youtu.be", true)
+
+    /** Pagina de Shorts: cima/baixo trocam de video em vez de mover o cursor. */
+    private fun isShortsPage() = currentUrl.contains("youtube.com/shorts/", true)
+
+    private fun shortsNav(dir: Int) {
+        wv.evaluateJavascript(
+            "(function(d){try{" +
+                "var b=document.querySelector(d>0?'#navigation-button-down button':'#navigation-button-up button');" +
+                "if(b){b.click();return}" +
+                "var rs=document.querySelectorAll('ytd-reel-video-renderer'),cur=-1;" +
+                "for(var i=0;i<rs.length;i++){var r=rs[i].getBoundingClientRect();" +
+                "if(r.top>-40&&r.top<innerHeight*0.5){cur=i;break}}" +
+                "var t=rs[cur+d];" +
+                "if(t){t.scrollIntoView({block:'start'});return}" +
+                "var host=document.querySelector('#shorts-player')||document.scrollingElement||document.documentElement;" +
+                "host.dispatchEvent(new WheelEvent('wheel',{deltaY:d>0?innerHeight:-innerHeight,bubbles:true,cancelable:true}));" +
+                "}catch(e){}})($dir)", null
+        )
+    }
 
     private fun stripRangeParams(url: String): String {
         val parsed = Uri.parse(url)
@@ -2060,7 +2052,9 @@ class MainActivity : Activity() {
                 "else if(!document.fullscreenElement&&!document.webkitFullscreenElement){v.classList.add('__tvb_fs');if(window.TVB)TVB.onPseudoFullscreen()}}" +
                 "catch(e){v.classList.add('__tvb_fs');if(window.TVB)TVB.onPseudoFullscreen()}};" +
                 "document.addEventListener('playing',function(e){var v=e.target;" +
-                "if(!v||v.tagName!=='VIDEO')return;if(v.videoWidth<200||v.videoHeight<120)return;" +
+                "if(!v||v.tagName!=='VIDEO')return;" +
+                "if(location.pathname.indexOf('/shorts/')===0)return;" +
+                "if(v.videoWidth<200||v.videoHeight<120)return;" +
                 "if(v.muted&&!v.controls&&v.duration>0&&v.duration<15)return;" +
                 "if(window.TVB)TVB.onVideoPlaying(v.currentSrc||v.src||'')},true);" +
                 "})()", null
@@ -2240,12 +2234,16 @@ class MainActivity : Activity() {
 
         when (code) {
             KeyEvent.KEYCODE_DPAD_UP -> {
-                if (down && event.repeatCount == 0) cursor.startMove(CursorView.UP)
+                if (down && event.repeatCount == 0) {
+                    if (isShortsPage()) shortsNav(-1) else cursor.startMove(CursorView.UP)
+                }
                 else if (up) cursor.stopMove(CursorView.UP)
                 return true
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
-                if (down && event.repeatCount == 0) cursor.startMove(CursorView.DOWN)
+                if (down && event.repeatCount == 0) {
+                    if (isShortsPage()) shortsNav(1) else cursor.startMove(CursorView.DOWN)
+                }
                 else if (up) cursor.stopMove(CursorView.DOWN)
                 return true
             }
