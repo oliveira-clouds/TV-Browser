@@ -546,7 +546,7 @@ function tvbNobab() {
         };
     }
 
-    // 4) XHR: bloqueia endpoints de anuncio e poda a resposta textual do player
+    // 4) XHR: bloqueia endpoints de anuncio e poda a resposta do player
     try {
         var origOpen = XMLHttpRequest.prototype.open;
         XMLHttpRequest.prototype.open = function (m, u) {
@@ -571,16 +571,22 @@ function tvbNobab() {
                 if (String(x.__tvbUrl || '').indexOf('/youtubei/v1/player') !== -1) {
                     x.addEventListener('readystatechange', function () {
                         try {
-                            if (x.readyState === 4 && typeof x.responseText === 'string' &&
-                                x.responseText.indexOf('"adPlacements"') !== -1) {
-                                var o = origParse.call(JSON, x.responseText);
-                                if (dirty(o)) {
-                                    clean(o);
-                                    var t = JSON.stringify(o);
-                                    Object.defineProperty(x, 'responseText', { value: t, configurable: true });
-                                    if (!x.responseType || x.responseType === 'text') {
-                                        Object.defineProperty(x, 'response', { value: t, configurable: true });
-                                    }
+                            if (x.readyState !== 4) { return; }
+                            // responseType 'json': o navegador ja parseou a resposta
+                            // e o JSON.parse interceptado nunca ve o texto. Poda o
+                            // objeto ja parseado (furo que deixava pre-roll passar)
+                            if (x.responseType === 'json') {
+                                if (dirty(x.response)) { clean(x.response); }
+                                return;
+                            }
+                            if (typeof x.responseText !== 'string') { return; }
+                            var o = origParse.call(JSON, x.responseText);
+                            if (dirty(o)) {
+                                clean(o);
+                                var t = JSON.stringify(o);
+                                Object.defineProperty(x, 'responseText', { value: t, configurable: true });
+                                if (!x.responseType || x.responseType === 'text') {
+                                    Object.defineProperty(x, 'response', { value: t, configurable: true });
                                 }
                             }
                         } catch (e) {}
@@ -601,7 +607,7 @@ function tvbNobab() {
         if (++early > 100) { clearInterval(earlyIv); }
     }, 60);
 
-    // 6) Cosmetico + pular/acelerar o que escapar (TV nao tem mouse para fechar)
+    // 6) Cosmetico + pular o que escapar (TV nao tem mouse para fechar)
     var SKIP = [
         '.ytp-skipAdButton',
         '.ytp-ad-skipButton',
@@ -646,12 +652,6 @@ function tvbNobab() {
     addStyle();
     document.addEventListener('DOMContentLoaded', addStyle);
 
-    function hasAd() {
-        try {
-            return !!document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting');
-        } catch (e) { return false; }
-    }
-
     function tick() {
         try {
             if (dirty(window.ytInitialPlayerResponse)) { clean(window.ytInitialPlayerResponse); }
@@ -661,19 +661,6 @@ function tvbNobab() {
                 for (j = 0; j < b.length; j++) {
                     try { b[j].click(); } catch (e) {}
                 }
-            }
-            var v = document.querySelector('video.html5-main-video') || document.querySelector('video');
-            if (!v) { return; }
-            if (hasAd()) {
-                try {
-                    if (v.playbackRate < 16) { v.__tvbPrevRate = v.playbackRate || 1; v.playbackRate = 16; }
-                    if (!v.muted) { v.__tvbMutedByUs = 1; v.muted = true; }
-                } catch (e) {}
-            } else {
-                try {
-                    if (v.__tvbPrevRate) { v.playbackRate = v.__tvbPrevRate; v.__tvbPrevRate = 0; }
-                    if (v.__tvbMutedByUs && v.muted) { v.muted = false; v.__tvbMutedByUs = 0; }
-                } catch (e) {}
             }
         } catch (e) {}
     }
