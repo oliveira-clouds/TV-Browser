@@ -615,7 +615,9 @@ function tvbNobab() {
         '.ytp-ad-skip-button-modern',
         '.ytp-ad-skip-button-slot button',
         '.ytp-ad-skip-button',
-        'button.ytp-skipAd'
+        'button.ytp-skipAd',
+        '.ytp-skip-ad-button-modern',
+        '.ytp-ad-skip-container button'
     ];
     var HIDE = [
         '.ytp-ad-overlay-container',
@@ -635,7 +637,12 @@ function tvbNobab() {
         'ytd-ad-slot-renderer',
         'ytd-in-feed-ad-layout-renderer',
         'ytd-promoted-sparkles-text-search-renderer',
-        '.ytd-compact-promoted-video-renderer'
+        '.ytd-compact-promoted-video-renderer',
+        '.ytp-ad-player-overlay',
+        '.ytp-ad-player-overlay-layout',
+        '.ytp-ad-action-interstitial',
+        '.videoAdUi',
+        '.ytd-player-legacy-desktop-watch-ads-renderer'
     ];
 
     function addStyle() {
@@ -660,6 +667,20 @@ function tvbNobab() {
                 b = document.querySelectorAll(SKIP[i]);
                 for (j = 0; j < b.length; j++) {
                     try { b[j].click(); } catch (e) {}
+                }
+            }
+            // Vigia do estado do player: a classe ad-showing so existe enquanto
+            // um anuncio esta de fato tocando. Leva o video do anuncio ao fim,
+            // encerrando pre-roll e mid-roll mesmo sem botao de pular — cobre
+            // WebViews antigos, onde a poda do player response perde a corrida
+            // contra o script inline e o anuncio comeca apesar dela.
+            var mp = document.getElementById('movie_player') ||
+                document.getElementById('shorts-player');
+            if (mp && mp.classList && mp.classList.contains('ad-showing')) {
+                var av = mp.querySelector('video');
+                if (av && av.duration > 0 && isFinite(av.duration) &&
+                    av.currentTime < av.duration - 0.5) {
+                    av.currentTime = av.duration;
                 }
             }
         } catch (e) {}
