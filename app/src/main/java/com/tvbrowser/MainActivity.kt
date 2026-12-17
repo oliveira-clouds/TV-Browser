@@ -555,9 +555,15 @@ class MainActivity : Activity() {
 
                 if (tryLaunchCapturedStream()) return@runOnUiThread
 
-                // YouTube reproduz no player da pagina (com bloqueio de anuncios
-                // nos scriptlets); o player nativo fica so para videos diretos
-                // de outros sites — ele nao entende DASH do YouTube.
+                // YouTube: reproduz inline no proprio player da pagina, sem tela
+                // cheia forcada. requestFullscreen sem gesto do usuario rejeita
+                // e cai no pseudo fullscreen CSS (video 100vw/100vh dentro do
+                // container do player) — zoom esquisito e tela cheia sem
+                // controles no celular. O usuario abre tela cheia pelo botao do
+                // proprio player, que passa pelo onShowCustomView com controles.
+                if (isYoutubePage(currentUrl)) return@runOnUiThread
+
+                // Outros sites: tela cheia web quando o player nativo nao capturou.
                 wv.evaluateJavascript("window.__tvbTryFs&&window.__tvbTryFs()", null)
             }
         }
