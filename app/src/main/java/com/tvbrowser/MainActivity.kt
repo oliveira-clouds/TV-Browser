@@ -1100,7 +1100,7 @@ class MainActivity : Activity() {
             if (res == null || res == "null" || res == "\"\"") {
                 if (res == "\"\"") {
                     // Verifica se realmente existe um alvo salvo (campo vazio) vs nenhum input focado
-                    wv.evaluateJavascript("window.__tvbTarget?'1':'"") { has ->
+                    wv.evaluateJavascript("window.__tvbTarget?'1':'") { has ->
                         if (has == "\"1\"") showTvKeyboard(forWeb = true, initialQuery = "")
                     }
                 }
@@ -2234,7 +2234,7 @@ class MainActivity : Activity() {
             return super.dispatchKeyEvent(event)
         }
 
-        if (tvKeyboard.visibility == View.VISIBLE) {
+        if (tvKeyboard.visible == View.VISIBLE) {
             if (down) {
                 when (code) {
                     KeyEvent.KEYCODE_BACK -> {
