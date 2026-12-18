@@ -40,9 +40,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.leanback.LeanbackPlayerAdapter
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.math.hypot
 
 /**
@@ -84,7 +88,8 @@ class PlayerActivity : FragmentActivity() {
         PlayerSession.active = true
 
         val uri = intent.data
-        if (uri == null) {
+        val hasVideoId = !intent.getStringExtra("video_id").isNullOrBlank()
+        if (uri == null && !hasVideoId) {
             finish()
             return
         }
@@ -106,7 +111,7 @@ class PlayerActivity : FragmentActivity() {
 
         if (savedInstanceState == null) {
             val args = Bundle().apply {
-                putString("url", uri.toString())
+                putString("url", uri?.toString() ?: "")
                 putString("audio_url", intent.getStringExtra("audio_url"))
                 putString("mime", intent.getStringExtra("mime"))
                 putString("referer", intent.getStringExtra("referer"))
@@ -341,6 +346,8 @@ class PlayerActivity : FragmentActivity() {
     }
 
     class TvVideoFragment : VideoSupportFragment() {
+        private data class Quality(val label: String, val url: String, val height: Int)
+
         private var player: ExoPlayer? = null
         private var adapter: LeanbackPlayerAdapter? = null
         private var glue: TvTransportGlue? = null
@@ -348,6 +355,13 @@ class PlayerActivity : FragmentActivity() {
         private var focusRequest: AudioFocusRequest? = null
         private var streamUrl: String = ""
         private var started = false
+        private var videoId = ""
+        private var pageUrl = ""
+        private var startMs = 0L
+        private var qualities: List<Quality> = emptyList()
+        private var currentHeight = 0
+        private var audioFallback = ""
+        private lateinit var httpFactory: DefaultHttpDataSource.Factory
 
         private var vidWidth = 0
         private var vidHeight = 0
@@ -400,7 +414,10 @@ class PlayerActivity : FragmentActivity() {
             val ctx = requireContext()
             val args = arguments ?: run { requireActivity().finish(); return }
             streamUrl = args.getString("url").orEmpty()
-            if (streamUrl.isBlank()) { requireActivity().finish(); return }
+            videoId = args.getString("video_id").orEmpty()
+            pageUrl = args.getString("page_url").orEmpty()
+            startMs = args.getLong("start_ms")
+            if (streamUrl.isBlank() && videoId.isBlank()) { requireActivity().finish(); return }
 
             val audioUrl = args.getString("audio_url")
             val mimeHint = args.getString("mime").orEmpty()
@@ -418,49 +435,19 @@ class PlayerActivity : FragmentActivity() {
             if (!origin.isNullOrBlank()) headers["Origin"] = origin
             if (!cookie.isNullOrBlank()) headers["Cookie"] = cookie
 
-            val httpFactory = DefaultHttpDataSource.Factory()
+            httpFactory = DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(15000)
                 .setReadTimeoutMs(20000)
             if (!ua.isNullOrBlank()) httpFactory.setUserAgent(ua)
             if (headers.isNotEmpty()) httpFactory.setDefaultRequestProperties(headers)
 
-            val uri = Uri.parse(streamUrl)
-            val cleanPath = streamUrl.substringBefore('?').substringBefore('#').lowercase()
-            val isHls = mimeHint == "hls" || cleanPath.endsWith(".m3u8") || streamUrl.contains(".m3u8", true)
-            val isDash = mimeHint == "dash" || cleanPath.endsWith(".mpd") || streamUrl.contains(".mpd", true)
-
-            val mediaSource = runCatching {
-                when {
-                    !audioUrl.isNullOrBlank() -> {
-                        val vSrc = ProgressiveMediaSource.Factory(httpFactory)
-                            .createMediaSource(MediaItem.fromUri(uri))
-                        val aSrc = ProgressiveMediaSource.Factory(httpFactory)
-                            .createMediaSource(MediaItem.fromUri(Uri.parse(audioUrl)))
-                        MergingMediaSource(true, vSrc, aSrc)
-                    }
-                    isHls -> {
-                        HlsMediaSource.Factory(httpFactory)
-                            .setAllowChunklessPreparation(true)
-                            .createMediaSource(
-                                MediaItem.Builder().setUri(uri).setMimeType(MimeTypes.APPLICATION_M3U8).build()
-                            )
-                    }
-                    isDash -> {
-                        DashMediaSource.Factory(httpFactory)
-                            .createMediaSource(
-                                MediaItem.Builder().setUri(uri).setMimeType(MimeTypes.APPLICATION_MPD).build()
-                            )
-                    }
-                    else -> {
-                        DefaultMediaSourceFactory(ctx)
-                            .setDataSourceFactory(httpFactory)
-                            .createMediaSource(MediaItem.fromUri(uri))
-                    }
+            var mediaSource: MediaSource? = null
+            if (streamUrl.isNotBlank()) {
+                mediaSource = runCatching { buildSource(streamUrl, audioUrl, mimeHint) }.getOrElse {
+                    failAndReturn()
+                    return
                 }
-            }.getOrElse {
-                failAndReturn()
-                return
             }
 
             val exo = ExoPlayer.Builder(ctx)
@@ -513,27 +500,209 @@ class PlayerActivity : FragmentActivity() {
             val leanbackAdapter = LeanbackPlayerAdapter(ctx, exo, 250)
             adapter = leanbackAdapter
 
-            glue = TvTransportGlue(ctx, leanbackAdapter, exo) {
-                cropToFill = !cropToFill
-                updateVideoSurfaceSize()
-                Toast.makeText(
-                    ctx,
-                    if (cropToFill) "Tela: Preencher" else "Tela: Ajustar",
-                    Toast.LENGTH_SHORT
-                ).show()
-                scheduleAutoHide(2500L)
-                cropToFill
-            }.apply {
+            glue = TvTransportGlue(
+                ctx,
+                leanbackAdapter,
+                exo,
+                onToggleAspect = {
+                    cropToFill = !cropToFill
+                    updateVideoSurfaceSize()
+                    Toast.makeText(
+                        ctx,
+                        if (cropToFill) "Tela: Preencher" else "Tela: Ajustar",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    scheduleAutoHide(2500L)
+                    cropToFill
+                },
+                onQuality = { showQualityDialog() }
+            ).apply {
                 host = VideoSupportFragmentGlueHost(this@TvVideoFragment)
                 isControlsOverlayAutoHideEnabled = true
                 isSeekEnabled = true
                 title = titleText
-                subtitle = if (isHls) "HLS" else if (isDash) "DASH" else "Player Nativo Android TV"
+                subtitle = "Player Nativo Android TV"
             }
 
-            exo.setMediaSource(mediaSource)
+            if (mediaSource != null) {
+                exo.setMediaSource(mediaSource)
+                exo.prepare()
+                exo.playWhenReady = true
+                if (startMs > 0) exo.seekTo(startMs)
+                startMs = 0
+            }
+            if (videoId.isNotBlank()) fetchQualities()
+        }
+
+        private fun buildSource(url: String, audio: String?, mimeHint: String): MediaSource {
+            val uri = Uri.parse(url)
+            val cleanPath = url.substringBefore('?').substringBefore('#').lowercase()
+            val isHls = mimeHint == "hls" || cleanPath.endsWith(".m3u8") || url.contains(".m3u8", true)
+            val isDash = mimeHint == "dash" || cleanPath.endsWith(".mpd") || url.contains(".mpd", true)
+            return when {
+                !audio.isNullOrBlank() && !isHls && !isDash -> {
+                    val vSrc = ProgressiveMediaSource.Factory(httpFactory)
+                        .createMediaSource(MediaItem.fromUri(uri))
+                    val aSrc = ProgressiveMediaSource.Factory(httpFactory)
+                        .createMediaSource(MediaItem.fromUri(Uri.parse(audio)))
+                    MergingMediaSource(true, vSrc, aSrc)
+                }
+                isHls -> {
+                    HlsMediaSource.Factory(httpFactory)
+                        .setAllowChunklessPreparation(true)
+                        .createMediaSource(
+                            MediaItem.Builder().setUri(uri).setMimeType(MimeTypes.APPLICATION_M3U8).build()
+                        )
+                }
+                isDash -> {
+                    DashMediaSource.Factory(httpFactory)
+                        .createMediaSource(
+                            MediaItem.Builder().setUri(uri).setMimeType(MimeTypes.APPLICATION_MPD).build()
+                        )
+                }
+                else -> {
+                    DefaultMediaSourceFactory(requireContext())
+                        .setDataSourceFactory(httpFactory)
+                        .createMediaSource(MediaItem.fromUri(uri))
+                }
+            }
+        }
+
+        /**
+         * YouTube: pede o player response pelo cliente ANDROID_VR, que ainda
+         * devolve URLs de stream direto (sem decifrar) para todas as
+         * qualidades. So formatos avc1/H.264 (compativeis com TVs antigas) e
+         * audio AAC. Sem isso, a selecao de qualidade dependeria de capturar
+         * streams anuncios do player web (fonte dos bugs antigos).
+         */
+        private fun fetchVrStreams(vid: String): Pair<List<Quality>, String?>? {
+            try {
+                val body = JSONObject()
+                    .put("videoId", vid)
+                    .put("contentCheckOk", true)
+                    .put("racyCheckOk", true)
+                    .put("context", JSONObject().put("client", JSONObject()
+                        .put("clientName", "ANDROID_VR")
+                        .put("clientVersion", "1.60.19")
+                        .put("deviceMake", "Oculus")
+                        .put("deviceModel", "Quest 3")
+                        .put("osName", "Android")
+                        .put("osVersion", "5.1.1")
+                        .put("hl", "pt-BR")
+                        .put("gl", "BR")))
+                val conn = URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                    .openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.setRequestProperty(
+                    "User-Agent",
+                    "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 5.1.1; eureka-user Build/LMY48G) gpu:Adreno"
+                )
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.connectTimeout = 10000
+                conn.readTimeout = 15000
+                conn.doOutput = true
+                conn.outputStream.use { it.write(body.toString().toByteArray()) }
+                val code = conn.responseCode
+                if (code !in 200..299) { conn.disconnect(); return null }
+                val j = JSONObject(conn.inputStream.bufferedReader().readText())
+                conn.disconnect()
+                if (j.optJSONObject("playabilityStatus")?.optString("status") != "OK") return null
+                val sd = j.optJSONObject("streamingData") ?: return null
+                val vids = ArrayList<Quality>()
+                val auds = ArrayList<Pair<Long, String>>()
+                val adp = sd.optJSONArray("adaptiveFormats")
+                if (adp != null) {
+                    for (i in 0 until adp.length()) {
+                        val f = adp.getJSONObject(i)
+                        val mt = f.optString("mimeType", "")
+                        val u = f.optString("url", "")
+                        if (u.isBlank()) continue
+                        when {
+                            mt.startsWith("video/mp4") && mt.contains("avc1") -> {
+                                val h = f.optInt("height", 0)
+                                if (h > 0) vids.add(Quality("${h}p", u, h))
+                            }
+                            mt.startsWith("audio/") -> auds.add(Pair(f.optLong("bitrate", 0L), u))
+                        }
+                    }
+                }
+                if (vids.isNotEmpty()) {
+                    vids.sortByDescending { it.height }
+                    val list = vids.distinctBy { it.height }
+                    val audio = auds.filter { it.second.contains("mp4a") }.maxByOrNull { it.first }?.second
+                        ?: auds.maxByOrNull { it.first }?.second
+                    return Pair(list, audio)
+                }
+                // Sem adaptativos: usa os formatos progressivos (video+audio)
+                val fmts = sd.optJSONArray("formats")
+                if (fmts != null) {
+                    for (i in 0 until fmts.length()) {
+                        val f = fmts.getJSONObject(i)
+                        val u = f.optString("url", "")
+                        val h = f.optInt("height", 0)
+                        if (u.isNotBlank() && h > 0) {
+                            return Pair(listOf(Quality("${h}p", u, h)), null)
+                        }
+                    }
+                }
+                return null
+            } catch (t: Throwable) {
+                return null
+            }
+        }
+
+        private fun fetchQualities() {
+            Thread {
+                val res = fetchVrStreams(videoId)
+                uiHandler.post {
+                    if (!isAdded) return@post
+                    if (res == null) {
+                        // Lancamento direto sem stream capturado: volta ao site
+                        if (!started) failAndReturn()
+                        return@post
+                    }
+                    qualities = res.first
+                    audioFallback = res.second ?: ""
+                    if (qualities.isNotEmpty() && !started) {
+                        val first = qualities[0]
+                        playQuality(first, startMs)
+                        startMs = 0
+                    }
+                }
+            }.start()
+        }
+
+        /** Troca/define a qualidade mantendo a posicao atual do video. */
+        private fun playQuality(q: Quality, posMs: Long) {
+            val exo = player ?: return
+            currentHeight = q.height
+            val src = buildSource(q.url, audioFallback, "mp4")
+            exo.setMediaSource(src, posMs)
             exo.prepare()
             exo.playWhenReady = true
+            glue?.subtitle = "${q.label} · Player Nativo"
+        }
+
+        fun showQualityDialog() {
+            if (!isAdded) return
+            if (qualities.isEmpty()) {
+                Toast.makeText(
+                    requireContext(),
+                    "Lista de qualidades indisponível — reproduzindo a melhor disponível",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+            val labels = qualities.map { q ->
+                if (q.height == currentHeight) "${q.label} (atual)" else q.label
+            }.toTypedArray()
+            android.app.AlertDialog.Builder(requireContext())
+                .setTitle("Qualidade do vídeo")
+                .setItems(labels) { _, which ->
+                    playQuality(qualities[which], player?.currentPosition ?: 0L)
+                }
+                .setNegativeButton("Cancelar", null)
+                .show()
         }
 
         fun isIntroWindowEligible(): Boolean {
@@ -621,7 +790,8 @@ class PlayerActivity : FragmentActivity() {
                 if (screenAspect > videoAspect) {
                     targetH = sh
                     targetW = (sh * videoAspect).toInt().coerceAtLeast(1)
-                } else {
+                }
+                else {
                     targetW = sw
                     targetH = (sw / videoAspect).toInt().coerceAtLeast(1)
                 }
@@ -638,9 +808,17 @@ class PlayerActivity : FragmentActivity() {
         private fun failAndReturn() {
             if (!isAdded) return
             PlayerSession.failedUrls.add(streamUrl)
+            if (!started && pageUrl.isNotBlank()) {
+                // Lancamento direto por navegacao (YouTube): devolve a URL para
+                // o MainActivity carregar no player web como fallback.
+                requireActivity().setResult(
+                    android.app.Activity.RESULT_FIRST_USER,
+                    android.content.Intent().putExtra("page_url", pageUrl)
+                )
+            }
             Toast.makeText(
                 requireContext(),
-                if (started) "Stream interrompido, voltando ao site" else "Stream protegido/incompatível, usando player do site",
+                if (started) "Stream interrompido, voltando ao site" else "Não foi possível abrir no player nativo, usando o player do site",
                 Toast.LENGTH_SHORT
             ).show()
             requireActivity().finish()
@@ -732,12 +910,14 @@ class PlayerActivity : FragmentActivity() {
         context: Context,
         adapter: LeanbackPlayerAdapter,
         private val exo: ExoPlayer,
-        private val onToggleAspect: () -> Boolean
+        private val onToggleAspect: () -> Boolean,
+        private val onQuality: () -> Unit
     ) : PlaybackTransportControlGlue<LeanbackPlayerAdapter>(context, adapter) {
 
         private val rewindAction = PlaybackControlsRow.RewindAction(context)
         private val fastForwardAction = PlaybackControlsRow.FastForwardAction(context)
         private val aspectAction = Action(9001L, "Tela: Ajustar")
+        private val qualityAction = Action(9002L, "Qualidade")
         private var secAdapter: ArrayObjectAdapter? = null
 
         override fun onCreatePrimaryActions(primaryActionsAdapter: ArrayObjectAdapter) {
@@ -749,6 +929,7 @@ class PlayerActivity : FragmentActivity() {
         override fun onCreateSecondaryActions(secondaryActionsAdapter: ArrayObjectAdapter) {
             super.onCreateSecondaryActions(secondaryActionsAdapter)
             secAdapter = secondaryActionsAdapter
+            secondaryActionsAdapter.add(qualityAction)
             secondaryActionsAdapter.add(aspectAction)
         }
 
@@ -759,6 +940,7 @@ class PlayerActivity : FragmentActivity() {
                     val target = exo.currentPosition + 15_000L
                     exo.seekTo(if (exo.duration > 0) target.coerceAtMost(exo.duration) else target)
                 }
+                qualityAction -> onQuality()
                 aspectAction -> {
                     val filled = onToggleAspect()
                     aspectAction.label1 = if (filled) "Tela: Preencher" else "Tela: Ajustar"
