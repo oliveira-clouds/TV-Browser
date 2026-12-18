@@ -3,6 +3,7 @@ package com.tvbrowser
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.DownloadManager
+import android.content.ColorStateList
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -43,6 +44,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -390,6 +392,7 @@ class MainActivity : Activity() {
     private lateinit var tabHistBtn: Button
     private lateinit var tabCleanBtn: Button
     private lateinit var tabSettingsBtn: Button
+    private lateinit var loadProgress: ProgressBar
 
     private var video: View? = null
     private var exitVideo: WebChromeClient.CustomViewCallback? = null
@@ -699,6 +702,8 @@ class MainActivity : Activity() {
                 currentTitle = ""
                 currentIconData = ""
                 currentIconUrl = ""
+                loadProgress.progress = 5
+                loadProgress.visibility = View.VISIBLE
                 favicon?.let { cacheFaviconBitmap(it) }
                 resetPageStreams()
                 if (pseudoVideo) exitPseudoVideo()
@@ -722,6 +727,7 @@ class MainActivity : Activity() {
             override fun onPageFinished(v: WebView, url: String) {
                 currentTitle = v.title ?: ""
                 updateTopBar()
+                loadProgress.visibility = View.GONE
                 if (url.startsWith("http", true)) {
                     if (!anonymousMode && !isAdNavigation(url)) {
                         HistoryStore.add(this@MainActivity, currentTitle, url)
@@ -737,6 +743,15 @@ class MainActivity : Activity() {
         }
 
         wv.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (newProgress >= 100) {
+                    loadProgress.visibility = View.GONE
+                } else {
+                    loadProgress.progress = newProgress
+                    loadProgress.visibility = View.VISIBLE
+                }
+            }
+
             override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
                 if (icon == null) return
                 cacheFaviconBitmap(icon)
@@ -821,6 +836,18 @@ class MainActivity : Activity() {
         menuPanel.visibility = View.GONE
 
         root.addView(browserColumn, FrameLayout.LayoutParams(-1, -1))
+
+        // Feedback de carregamento: barra fina no topo com o progresso real da
+        // página (WebChromeClient.onProgressChanged). Some ao terminar de carregar.
+        loadProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            visibility = View.GONE
+            progressTintList = ColorStateList.valueOf(0xFF22D3EE.toInt())
+            progressBackgroundTintList = ColorStateList.valueOf(0xFF13213D.toInt())
+        }
+        root.addView(loadProgress, FrameLayout.LayoutParams(-1, dp(3)))
+
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
 
         val kbWidth = dp(436).coerceAtMost((resources.displayMetrics.widthPixels * 0.64f).toInt())
@@ -1073,7 +1100,7 @@ class MainActivity : Activity() {
             if (res == null || res == "null" || res == "\"\"") {
                 if (res == "\"\"") {
                     // Verifica se realmente existe um alvo salvo (campo vazio) vs nenhum input focado
-                    wv.evaluateJavascript("window.__tvbTarget?'1':''") { has ->
+                    wv.evaluateJavascript("window.__tvbTarget?'1':'"") { has ->
                         if (has == "\"1\"") showTvKeyboard(forWeb = true, initialQuery = "")
                     }
                 }
@@ -1918,6 +1945,24 @@ class MainActivity : Activity() {
                     menuItemButton("Ir para Página Inicial", "Abre o painel principal com favoritos e histórico") {
                         hideMenu()
                         wv.loadUrl(HOME_URL)
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                )
+                menuList.addView(
+                    menuItemButton(
+                        "Verificar Atualização do App",
+                        "Atual: ${Updater.currentVersion(this)} · busca nova versão e instala pela TV"
+                    ) {
+                        Toast.makeText(this, "Verificando atualizações…", Toast.LENGTH_SHORT).show()
+                        Updater.check(this) { msg, apkUrl ->
+                            if (apkUrl != null) {
+                                Updater.downloadAndInstall(this, apkUrl) { st ->
+                                    Toast.makeText(this, st, Toast.LENGTH_LONG).show()
+                                }
+                            } else {
+                                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                            }
+                        }
                     },
                     LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
                 )
