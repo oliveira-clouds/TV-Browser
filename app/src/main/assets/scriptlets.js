@@ -659,6 +659,46 @@ function tvbNobab() {
     addStyle();
     document.addEventListener('DOMContentLoaded', addStyle);
 
+    // Eliminacao de anuncio orientada a eventos: 'play'/'playing'/'timeupdate'
+    // disparam no instante em que o anuncio comeca, sem esperar o proximo
+    // tick de 500ms (esse atraso era o que deixava o anuncio aparecer
+    // travando antes de cair no video). Enquanto um anuncio toca, silencia
+    // e leva o video dele ao fim — encerra pre-roll e mid-roll mesmo sem
+    // botao de pular, cobrindo WebViews antigos onde a poda perde a corrida
+    // contra o script inline. Ao terminar, restaura o mute para o video
+    // real voltar com som.
+    function adPlayer() {
+        return document.getElementById('movie_player') ||
+            document.getElementById('shorts-player');
+    }
+
+    function adTick() {
+        var mp = adPlayer();
+        var showing = mp && mp.classList && mp.classList.contains('ad-showing');
+        var av = mp && mp.querySelector ? mp.querySelector('video') : null;
+        if (!showing) {
+            if (av && av.__tvbAdMute) {
+                try { av.muted = av.__tvbAdPrevMuted === true; } catch (e) {}
+                av.__tvbAdMute = 0;
+            }
+            return;
+        }
+        if (!av) { return; }
+        if (!av.__tvbAdMute && !av.muted) {
+            av.__tvbAdPrevMuted = av.muted === true;
+            av.muted = true;
+            av.__tvbAdMute = 1;
+        }
+        if (av.duration > 0 && isFinite(av.duration) &&
+            av.currentTime < av.duration - 0.5) {
+            av.currentTime = av.duration;
+        }
+    }
+
+    document.addEventListener('play', adTick, true);
+    document.addEventListener('playing', adTick, true);
+    document.addEventListener('timeupdate', adTick, true);
+
     function tick() {
         try {
             if (dirty(window.ytInitialPlayerResponse)) { clean(window.ytInitialPlayerResponse); }
@@ -669,20 +709,10 @@ function tvbNobab() {
                     try { b[j].click(); } catch (e) {}
                 }
             }
-            // Vigia do estado do player: a classe ad-showing so existe enquanto
-            // um anuncio esta de fato tocando. Leva o video do anuncio ao fim,
-            // encerrando pre-roll e mid-roll mesmo sem botao de pular — cobre
-            // WebViews antigos, onde a poda do player response perde a corrida
-            // contra o script inline e o anuncio comeca apesar dela.
-            var mp = document.getElementById('movie_player') ||
-                document.getElementById('shorts-player');
-            if (mp && mp.classList && mp.classList.contains('ad-showing')) {
-                var av = mp.querySelector('video');
-                if (av && av.duration > 0 && isFinite(av.duration) &&
-                    av.currentTime < av.duration - 0.5) {
-                    av.currentTime = av.duration;
-                }
-            }
+            // Vigia de seguranca no tick: o caminho rapido agora sao os
+            // eventos de video (adTick abaixo). Aqui cobre casos em que os
+            // eventos nao chegam, como pagina em segundo plano.
+            adTick();
         } catch (e) {}
     }
 
