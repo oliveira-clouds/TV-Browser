@@ -2234,7 +2234,7 @@ class MainActivity : Activity() {
             return super.dispatchKeyEvent(event)
         }
 
-        if (tvKeyboard.visible == View.VISIBLE) {
+        if (tvKeyboard.visibility == View.VISIBLE) {
             if (down) {
                 when (code) {
                     KeyEvent.KEYCODE_BACK -> {
