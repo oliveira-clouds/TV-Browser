@@ -36,9 +36,16 @@ class App : Application() {
         })
     }
 
-    /** Remove cache do WebView e temporários; não toca em cookies nem dados de sites. */
+    /**
+     * Remove cache do WebView e temporários; não toca em cookies nem dados de
+     * sites (login permanece). Pode ser desligado em Configurações →
+     * "Limpar Cache ao Sair do App" (mesmas chaves do BrowserPrefs, que é
+     * privado do pacote de telas — lidas aqui por literal para não acoplar).
+     */
     private fun clearCache() {
         runCatching {
+            val prefs = getSharedPreferences("tvb_prefs", MODE_PRIVATE)
+            if (!prefs.getBoolean("clear_cache_on_exit", true)) return
             cacheDir.listFiles()?.forEach { it.deleteRecursively() }
             val profile = File(applicationInfo.dataDir, "app_webview/Default")
             val raiz = File(applicationInfo.dataDir, "app_webview")

@@ -94,6 +94,7 @@ private object BrowserPrefs {
     private const val KEY_NATIVE_PLAYER = "native_player_enabled"
     private const val KEY_DESKTOP = "desktop_mode"
     private const val KEY_ANON = "anonymous_mode"
+    private const val KEY_CLEAR_EXIT = "clear_cache_on_exit"
     val ioExecutor = Executors.newSingleThreadExecutor()
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
@@ -109,6 +110,9 @@ private object BrowserPrefs {
 
     fun isAnonymous(ctx: Context) = p(ctx).getBoolean(KEY_ANON, false)
     fun setAnonymous(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean(KEY_ANON, v).apply()
+
+    fun isClearOnExit(ctx: Context) = p(ctx).getBoolean(KEY_CLEAR_EXIT, true)
+    fun setClearOnExit(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean(KEY_CLEAR_EXIT, v).apply()
 }
 
 private object IconStore {
@@ -392,6 +396,7 @@ class MainActivity : Activity() {
     private lateinit var tabHistBtn: Button
     private lateinit var tabCleanBtn: Button
     private lateinit var tabSettingsBtn: Button
+    private lateinit var tabAboutBtn: Button
     private lateinit var loadProgress: ProgressBar
 
     private var video: View? = null
@@ -1102,7 +1107,7 @@ class MainActivity : Activity() {
             if (res == null || res == "null" || res == "\"\"") {
                 if (res == "\"\"") {
                     // Verifica se realmente existe um alvo salvo (campo vazio) vs nenhum input focado
-                    wv.evaluateJavascript("window.__tvbTarget?'1':'") { has ->
+                    wv.evaluateJavascript("window.__tvbTarget?'1':''") { has ->
                         if (has == "\"1\"") showTvKeyboard(forWeb = true, initialQuery = "")
                     }
                 }
@@ -1449,10 +1454,13 @@ class MainActivity : Activity() {
     /** Pagina de Shorts: cima/baixo trocam de video em vez de mover o cursor. */
     private fun isShortsPage() = currentUrl.contains("youtube.com/shorts/", true)
 
-    /** Shorts: OK do controle pausa/retoma o Short atual. */
+    /** Shorts: OK do controle pausa/retoma o Short atual (vídeo maior visível). */
     private fun shortsTogglePlay() {
         wv.evaluateJavascript(
-            "(function(){try{var v=document.querySelector('#shorts-player video');" +
+            "(function(){try{" +
+                "var vs=document.querySelectorAll('#shorts-player video,ytd-reel-video-renderer video');" +
+                "var v=null,area=0;for(var i=0;i<vs.length;i++){var r=vs[i].getBoundingClientRect();" +
+                "var a=r.width*r.height;if(a>area){area=a;v=vs[i]}}" +
                 "if(!v){v=window.__tvbFindVid&&window.__tvbFindVid();}" +
                 "if(v){v.paused?v.play():v.pause()}}catch(e){}})()", null
         )
@@ -1461,23 +1469,40 @@ class MainActivity : Activity() {
     /** Shorts: esquerda/direita do controle atrasam/avançam o Short em segundos. */
     private fun shortsSeek(delta: Int) {
         wv.evaluateJavascript(
-            "(function(d){try{var v=document.querySelector('#shorts-player video');" +
-                "if(!v)return;v.currentTime=Math.max(0,v.currentTime+d)}catch(e){}})($delta)", null
+            "(function(d){try{" +
+                "var vs=document.querySelectorAll('#shorts-player video,ytd-reel-video-renderer video');" +
+                "var v=null,area=0;for(var i=0;i<vs.length;i++){var r=vs[i].getBoundingClientRect();" +
+                "var a=r.width*r.height;if(a>area){area=a;v=vs[i]}}" +
+                "if(v){v.currentTime=Math.max(0,(v.currentTime||0)+d)}}catch(e){}})($delta)", null
         )
     }
 
+    /**
+     * Shorts: cima/baixo trocam de vídeo. Cadeia de tentativas porque o YouTube
+     * varia o DOM conforme o modo (desktop tem botões #navigation-button-*, o
+     * layout móvel não): 1) botão de navegação; 2) scrollIntoView no card atual
+     * (ytd-reel-video-renderer); 3) wheel no contêiner; 4) setas sintéticas.
+     */
     private fun shortsNav(dir: Int) {
         wv.evaluateJavascript(
             "(function(d){try{" +
                 "var b=document.querySelector(d>0?'#navigation-button-down button':'#navigation-button-up button');" +
+                "if(!b){b=document.querySelector(d>0?'#navigation-button-down':'#navigation-button-up')}" +
                 "if(b){b.click();return}" +
-                "var rs=document.querySelectorAll('ytd-reel-video-renderer'),cur=-1;" +
+                "var rs=document.querySelectorAll('ytd-reel-video-renderer');" +
+                "if(rs.length){var cur=-1;" +
                 "for(var i=0;i<rs.length;i++){var r=rs[i].getBoundingClientRect();" +
-                "if(r.top>-40&&r.top<innerHeight*0.5){cur=i;break}}" +
+                "if(r.top>-innerHeight*0.5&&r.top<innerHeight*0.6){cur=i;break}}" +
+                "if(cur<0)cur=0;" +
                 "var t=rs[cur+d];" +
-                "if(t){t.scrollIntoView({block:'start'});return}" +
-                "var host=document.querySelector('#shorts-player')||document.scrollingElement||document.documentElement;" +
-                "host.dispatchEvent(new WheelEvent('wheel',{deltaY:d>0?innerHeight:-innerHeight,bubbles:true,cancelable:true}));" +
+                "if(t){t.scrollIntoView({block:'center'});return}}" +
+                "var cont=document.querySelector('#shorts-container');" +
+                "if(cont){cont.dispatchEvent(new WheelEvent('wheel',{" +
+                "deltaY:d>0?cont.clientHeight:-cont.clientHeight,bubbles:true,cancelable:true}))}" +
+                "var k=d>0?'ArrowDown':'ArrowUp';" +
+                "var el=document.querySelector('#shorts-player')||document.activeElement||document.body;" +
+                "el.dispatchEvent(new KeyboardEvent('keydown',{" +
+                "key:k,code:k,keyCode:d>0?40:38,which:d>0?40:38,bubbles:true,cancelable:true}));" +
                 "}catch(e){}})($dir)", null
         )
     }
@@ -1729,6 +1754,7 @@ class MainActivity : Activity() {
         tabHistBtn = tabBtn("Histórico") { activeMenuTab = 0; renderMenuContent() }
         tabCleanBtn = tabBtn("Limpeza") { activeMenuTab = 1; renderMenuContent() }
         tabSettingsBtn = tabBtn("Configurações") { activeMenuTab = 2; renderMenuContent() }
+        tabAboutBtn = tabBtn("Sobre") { activeMenuTab = 3; renderMenuContent() }
         val btnCloseMenu = tabBtn("✕") { hideMenu() }.apply {
             background = pillBg(0xFF1E293B.toInt(), 0x44FFFFFF)
             setOnFocusChangeListener { v, has ->
@@ -1743,6 +1769,7 @@ class MainActivity : Activity() {
         tabsRow.addView(tabHistBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
         tabsRow.addView(tabCleanBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
         tabsRow.addView(tabSettingsBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
+        tabsRow.addView(tabAboutBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
         tabsRow.addView(btnCloseMenu, LinearLayout.LayoutParams(-2, -2))
 
         menuList = LinearLayout(this).apply {
@@ -1763,7 +1790,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshMenuTabStyles() {
-        val tabs = listOf(tabHistBtn to 0, tabCleanBtn to 1, tabSettingsBtn to 2)
+        val tabs = listOf(tabHistBtn to 0, tabCleanBtn to 1, tabSettingsBtn to 2, tabAboutBtn to 3)
         for ((btn, idx) in tabs) {
             val active = activeMenuTab == idx
             val focused = btn.hasFocus()
@@ -1961,16 +1988,44 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
                 )
                 menuList.addView(
+                    menuItemButton(
+                        "Limpar Cache ao Sair do App: ${if (BrowserPrefs.isClearOnExit(this)) "ATIVADO" else "DESATIVADO"}",
+                        "Ao fechar, apaga arquivos temporários — login e favoritos ficam",
+                        accent = BrowserPrefs.isClearOnExit(this)
+                    ) {
+                        BrowserPrefs.setClearOnExit(this, !BrowserPrefs.isClearOnExit(this))
+                        renderMenuContent()
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                )
+                menuList.addView(
                     menuItemButton("Ir para Página Inicial", "Abre o painel principal com favoritos e histórico") {
                         hideMenu()
                         wv.loadUrl(HOME_URL)
                     },
                     LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
                 )
+            }
+
+            3 -> {
+                val versao = Updater.currentVersion(this)
+                menuList.addView(
+                    TextView(this).apply {
+                        text = "TV Browser\nVersão $versao\n\n" +
+                            "Navegador para Android TV com bloqueio de anúncios, " +
+                            "player nativo, favoritos, histórico, downloads e " +
+                            "teclado na tela. As atualizações saem pela release " +
+                            "mais recente do GitHub."
+                        setTextColor(0xFF7DD3FC.toInt())
+                        textSize = 13f
+                        setPadding(dp(12), dp(4), dp(12), dp(10))
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
+                )
                 menuList.addView(
                     menuItemButton(
                         "Verificar Atualização do App",
-                        "Atual: ${Updater.currentVersion(this)} · busca nova versão e instala pela TV"
+                        "Busca nova versão, baixa e abre o instalador pela TV"
                     ) {
                         Toast.makeText(this, "Verificando atualizações…", Toast.LENGTH_SHORT).show()
                         Updater.check(this) { msg, apkUrl ->
