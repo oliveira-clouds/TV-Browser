@@ -345,9 +345,9 @@ class PlayerActivity : FragmentActivity() {
         private const val INTRO_WINDOW_MS = 180_000L    // 03:00
         private const val INTRO_INACTIVITY_HIDE_MS = 7_000L
 
-        // Buscas do usuário (±15 s, pular abertura) com tolerância de ±0,75 s:
-        // o ExoPlayer cai no keyframe dentro da tolerância (instantâneo em TVs
-        // fracas, principalmente HLS); fora da tolerância busca exato como antes.
+        // Buscas do usuário caem no keyframe mais próximo dentro de ±0,75 s
+        // (instantâneo em TVs fracas, principalmente HLS); fora da tolerância
+        // ExoPlayer busca exato como antes. Aplicado no builder abaixo.
         private val snappySeek = SeekParameters(750_000L, 750_000L)
     }
 
@@ -462,6 +462,7 @@ class PlayerActivity : FragmentActivity() {
                         .setBufferDurationsMs(15000, 30000, 1500, 2000)
                         .build()
                 )
+                .setSeekParameters(snappySeek)
                 .build()
             player = exo
 
@@ -721,7 +722,7 @@ class PlayerActivity : FragmentActivity() {
         fun skipIntro(deltaMs: Long) {
             val p = player ?: return
             val target = p.currentPosition + deltaMs
-            p.seekTo(if (p.duration > 0L) target.coerceAtMost((p.duration - 2_000L).coerceAtLeast(0L)) else target, snappySeek)
+            p.seekTo(if (p.duration > 0L) target.coerceAtMost((p.duration - 2_000L).coerceAtLeast(0L)) else target)
         }
 
         fun showControlsWithAutoHide() {
@@ -849,13 +850,13 @@ class PlayerActivity : FragmentActivity() {
                 KeyEvent.KEYCODE_MEDIA_PLAY -> { g.play(); showControlsWithAutoHide(); return true }
                 KeyEvent.KEYCODE_MEDIA_PAUSE -> { g.pause(); cancelAutoHide(); showControlsOverlay(true); return true }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    p.seekTo((p.currentPosition - 15_000L).coerceAtLeast(0), snappySeek)
+                    p.seekTo((p.currentPosition - 15_000L).coerceAtLeast(0))
                     showControlsWithAutoHide()
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                     val target = p.currentPosition + 15_000L
-                    p.seekTo(if (p.duration > 0) target.coerceAtMost(p.duration) else target, snappySeek)
+                    p.seekTo(if (p.duration > 0) target.coerceAtMost(p.duration) else target)
                     showControlsWithAutoHide()
                     return true
                 }
@@ -941,10 +942,10 @@ class PlayerActivity : FragmentActivity() {
 
         override fun onActionClicked(action: Action) {
             when (action) {
-                rewindAction -> exo.seekTo((exo.currentPosition - 15_000L).coerceAtLeast(0), snappySeek)
+                rewindAction -> exo.seekTo((exo.currentPosition - 15_000L).coerceAtLeast(0))
                 fastForwardAction -> {
                     val target = exo.currentPosition + 15_000L
-                    exo.seekTo(if (exo.duration > 0) target.coerceAtMost(exo.duration) else target, snappySeek)
+                    exo.seekTo(if (exo.duration > 0) target.coerceAtMost(exo.duration) else target)
                 }
                 qualityAction -> onQuality()
                 aspectAction -> {
