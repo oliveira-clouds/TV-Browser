@@ -3,7 +3,7 @@ package com.tvbrowser
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.DownloadManager
-import android.content.ColorStateList
+import android.content.res.ColorStateList
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -1100,7 +1100,7 @@ class MainActivity : Activity() {
             if (res == null || res == "null" || res == "\"\"") {
                 if (res == "\"\"") {
                     // Verifica se realmente existe um alvo salvo (campo vazio) vs nenhum input focado
-                    wv.evaluateJavascript("window.__tvbTarget?'1':''") { has ->
+                    wv.evaluateJavascript("window.__tvbTarget?'1':'") { has ->
                         if (has == "\"1\"") showTvKeyboard(forWeb = true, initialQuery = "")
                     }
                 }
