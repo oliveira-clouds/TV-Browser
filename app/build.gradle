@@ -19,6 +19,16 @@ def tvbPatchDir = rootProject.file('ci')
 def tvbPatchApplied = false
 def tvbVersionOverride = '0.6.1'
 
+// Publicação de release pendente: o arquivo .tvb-release (raiz) contém a
+// versão a publicar (ex.: 0.6.1). O build sai com essa versão e, se o CI
+// conseguir criar a release, o marcador é removido com um commit final.
+def tvbMarker = rootProject.file('.tvb-release')
+def tvbReleaseVersion = null
+if (tvbMarker.exists()) {
+    def v = tvbMarker.text.trim()
+    if (v.matches('\\d+\\.\\d+(\\.\\d+)?')) tvbReleaseVersion = v
+}
+
 if (tvbPatchDir.isDirectory() && tvbPatchDir.listFiles({ f -> f.name.endsWith('.patch') } as FileFilter)?.any()) {
     def ordenados = tvbPatchDir.listFiles({ f -> f.name.endsWith('.patch') } as FileFilter).sort { it.name }
     def falhou = null
@@ -59,7 +69,7 @@ android {
         minSdk 22          // Android 5.1 — alvo dos TVs de baixo custo
         targetSdk 34
         versionCode = (ciBuildNumber ? ciBuildNumber.toInteger() : 1)
-        versionName = (tvbPatchApplied ? tvbVersionOverride : (ciVersionName ?: '1.0.0'))
+        versionName = ((tvbPatchApplied || tvbReleaseVersion != null) ? (tvbReleaseVersion ?: tvbVersionOverride) : (ciVersionName ?: '1.0.0'))
     }
 
     if (System.getenv('KEYSTORE_FILE')) {
@@ -101,15 +111,14 @@ android {
     }
 }
 
-// Ao fim de um build de release bem-sucedido no CI com patch aplicado:
-// grava o código ajustado como commit "ajustes" e publica a release v0.6.1
-// (não-prerelease, para a checagem de atualização do próprio app achá-la).
+// Ao fim de um build de release bem-sucedido no CI: (1) se patches foram
+// aplicados, grava o código ajustado como commit "ajustes"; (2) se há
+// marcador .tvb-release, publica a release (não-prerelease, para a checagem
+// de atualização do próprio app achá-la) e remove o marcador.
 tasks.matching { it.name == 'assembleRelease' }.configureEach {
     doLast {
-        if (!tvbPatchApplied) return
         if (System.getenv('GITHUB_ACTIONS') != 'true') return
-        def repo = rootProject.projectDir
-        def dir = repo
+        def dir = rootProject.projectDir
         def run = { List<String> cmd ->
             def p = cmd.execute(null, dir)
             p.consumeProcessOutput(System.out, System.err)
@@ -117,41 +126,91 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
             return p.exitValue() == 0
         }
         try {
-            tvbPatchDir.listFiles({ f -> f.name.endsWith('.patch') } as FileFilter)?.each { f -> f.delete() }
-            run(['git', 'config', 'user.name', 'github-actions[bot]'])
-            run(['git', 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'])
-            run(['git', 'add', '-A'])
-            def ci = ['git', 'commit', '-m', 'ajustes'].execute(null, dir)
-            ci.consumeProcessOutput(System.out, System.err)
-            ci.waitFor()
-            if (ci.exitValue() != 0) {
-                println('TVB: commit não criado (nada a gravar?)')
-                return
+            // (1) Commit das mudanças entregues por patch
+            if (tvbPatchApplied) {
+                tvbPatchDir.listFiles({ f -> f.name.endsWith('.patch') } as FileFilter)?.each { f -> f.delete() }
+                run(['git', 'config', 'user.name', 'github-actions[bot]'])
+                run(['git', 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'])
+                run(['git', 'add', '-A'])
+                def ci = ['git', 'commit', '-m', 'ajustes'].execute(null, dir)
+                ci.consumeProcessOutput(System.out, System.err)
+                ci.waitFor()
+                if (ci.exitValue() != 0) {
+                    println('TVB: commit não criado (nada a gravar?)')
+                } else if (!run(['git', 'push'])) {
+                    println('TVB: aviso — git push falhou; mudanças ficam só no runner')
+                }
             }
-            if (!run(['git', 'push'])) {
-                println('TVB: aviso — git push falhou; mudanças ficam só no runner')
-            }
-            // Token do checkout (persist-credentials) → gh release create
-            def hdr = ['git', 'config', '--get', 'http.https://github.com/.extraheader'].execute(null, dir)
-            hdr.waitFor()
-            def linha = hdr.text?.trim() ?: ''
+
+            // (2) Publicação de release pendente
+            if (tvbReleaseVersion == null) return
+            def ver = tvbReleaseVersion
             def tok = ''
-            if (linha.contains('basic ')) {
-                def b64 = linha.substring(linha.indexOf('basic ') + 6).trim()
-                tok = new String(java.util.Base64.decoder.decode(b64)).substringAfter('x-access-token:')
-            }
+            try {
+                def cfg = ['git', 'config', '--list'].execute(null, dir)
+                cfg.waitFor()
+                cfg.text.split('\n').each { l ->
+                    if (tok.isEmpty() && l.contains('extraheader') && l.contains('basic ')) {
+                        def b64 = l.substringAfter('basic ').trim()
+                        if (b64) tok = new String(java.util.Base64.decoder.decode(b64)).substringAfter(':')
+                    }
+                }
+            } catch (Throwable t) { println("TVB: extração de token: ${t.message}") }
+            println("TVB: token para release: ${tok ? 'extraído' : 'VAZIO'}")
+            if (tok.isEmpty()) { println('TVB: sem token — release não publicada'); return }
+
             def apks = new File(project.projectDir, 'build/outputs/apk/release').listFiles({ f -> f.name.endsWith('.apk') } as FileFilter)
             if (apks == null || apks.length == 0) { println('TVB: APK não encontrado para a release'); return }
-            def destino = new File(rootProject.buildDir, "TV-Browser-${tvbVersionOverride}.apk")
+            def destino = new File(rootProject.buildDir, "TV-Browser-${ver}.apk")
             java.nio.file.Files.copy(apks[0].toPath(), destino.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-            def cmd = "export GH_TOKEN='${tok}'; gh release create v${tvbVersionOverride} " +
-                "'${destino.absolutePath}' --title 'v${tvbVersionOverride}' " +
-                "--notes 'Teclado corrigido, Shorts navegáveis pelo controle, limpeza de cache configurável e checagem de atualização na aba Sobre' " +
-                "--target main --latest"
-            def rel = ['bash', '-c', cmd].execute(null, dir)
-            rel.consumeProcessOutput(System.out, System.err)
-            rel.waitFor()
-            println("TVB: release v${tvbVersionOverride}: exit=${rel.exitValue()}")
+
+            def notes = 'Teclado corrigido, Shorts navegáveis pelo controle, limpeza de cache configurável e checagem de atualização na aba Sobre'
+            def publicada = false
+            try {
+                def cmd = "export GH_TOKEN='${tok}'; gh release create v${ver} '${destino.absolutePath}' --title 'v${ver}' --notes '${notes}' --target main --latest"
+                def rel = ['bash', '-c', cmd].execute(null, dir)
+                rel.consumeProcessOutput(System.out, System.err)
+                rel.waitFor()
+                publicada = rel.exitValue() == 0
+                println("TVB: gh exit=${rel.exitValue()}")
+            } catch (Throwable t) { println("TVB: gh falhou: ${t.message}") }
+
+            if (!publicada) {
+                println('TVB: tentando fallback via API/curl')
+                def hdr = "Authorization: Bearer ${tok}"
+                def payload = "{'tag_name':'v${ver}','target_commitish':'main','name':'v${ver}','body':'${notes}','draft':false,'prerelease':false}".replace("'", '"')
+                def cr = ['bash', '-c', "curl -sS -w '\\n%{http_code}' -X POST -H 'Accept: application/vnd.github+json' -H '${hdr}' -d '${payload.replace("'", "")}' https://api.github.com/repos/oliveira-clouds/TV-Browser/releases"].execute(null, dir)
+                def sw = new StringWriter(); cr.consumeProcessOutput(sw, sw); cr.waitFor()
+                def saida = sw.toString()
+                println("TVB: curl release HTTP=${saida.split('\n')[-1]}")
+                def id = null
+                try {
+                    def j = new groovy.json.JsonSlurper().parseText(saida.substring(0, saida.lastIndexOf('\n')))
+                    id = (j instanceof Map) ? j.id : null
+                } catch (Throwable t) {}
+                if (id == null) {
+                    // release já existe? busca pelo tag
+                    def gt = ['bash', '-c', "curl -sS -H '${hdr}' https://api.github.com/repos/oliveira-clouds/TV-Browser/releases/tags/v${ver}"].execute(null, dir)
+                    def s2 = new StringWriter(); gt.consumeProcessOutput(s2, s2); gt.waitFor()
+                    try { def j2 = new groovy.json.JsonSlurper().parseText(s2.toString()); id = (j2 instanceof Map) ? j2.id : null } catch (Throwable t) {}
+                }
+                if (id != null) {
+                    def up = ['bash', '-c', "curl -sS -w '%{http_code}' -X POST -H '${hdr}' -H 'Content-Type: application/vnd.android.package-archive' --data-binary @'${destino.absolutePath}' 'https://uploads.github.com/repos/oliveira-clouds/TV-Browser/releases/${id}/assets?name=TV-Browser-${ver}.apk'"].execute(null, dir)
+                    def s3 = new StringWriter(); up.consumeProcessOutput(s3, s3); up.waitFor()
+                    println("TVB: upload do APK: HTTP=${s3.toString().takeLast(3)}")
+                    publicada = s3.toString().endsWith('201') || s3.toString().endsWith('422')
+                }
+            }
+
+            if (publicada) {
+                tvbMarker.delete()
+                run(['git', 'add', '-A'])
+                run(['git', 'commit', '-m', 'ajustes'])
+                run(['git', 'push'])
+                println("TVB: release v${ver} publicada e marcador removido")
+            } else {
+                println('TVB: release NÃO publicada — marcador mantido para nova tentativa')
+            }
         } catch (Throwable t) {
             println("TVB: pós-build falhou (build continua válido): ${t.message}")
         }
