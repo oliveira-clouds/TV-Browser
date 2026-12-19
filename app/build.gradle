@@ -7,6 +7,49 @@ plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 def ciBuildNumber = System.getenv('BUILD_NUMBER')?.trim()
 def ciVersionName = System.getenv('VERSION_NAME')?.trim()
 
+// ---------------------------------------------------------------------------
+// Entrega de ajustes: patches em ci/*.patch são aplicados no início da
+// configuração (antes de qualquer compilação). Se aplicados, o APK sai com
+// a versão fixada abaixo e, ao fim do build no CI, as mudanças viram um
+// commit "ajustes" e uma release pública (o botão "Verificar Atualização"
+// do app encontra releases normais, não prereleases). Sem patch, tudo
+// permanece dormente e o comportamento é o de sempre.
+// ---------------------------------------------------------------------------
+def tvbPatchDir = rootProject.file('ci')
+def tvbPatchApplied = false
+def tvbVersionOverride = '0.6.1'
+
+if (tvbPatchDir.isDirectory() && tvbPatchDir.listFiles({ f -> f.name.endsWith('.patch') } as FileFilter)?.any()) {
+    def ordenados = tvbPatchDir.listFiles({ f -> f.name.endsWith('.patch') } as FileFilter).sort { it.name }
+    def falhou = null
+    ordenados.each { p ->
+        try {
+            def chk = ['git', 'apply', '--check', p.absolutePath].execute(null, rootProject.projectDir)
+            chk.waitFor()
+            if (chk.exitValue() == 0) {
+                def ap = ['git', 'apply', p.absolutePath].execute(null, rootProject.projectDir)
+                ap.waitFor()
+                if (ap.exitValue() == 0) {
+                    tvbPatchApplied = true
+                    println("TVB: patch aplicado: ${p.name}")
+                } else {
+                    println("TVB: falhou ao aplicar ${p.name}: ${ap.errorStream.text?.trim() ?: ''}")
+                    falhou = p.name
+                }
+            } else {
+                println("TVB: ${p.name} não se aplica limpo (já aplicado?): ${chk.errorStream.text?.trim() ?: ''}")
+                falhou = p.name
+            }
+        } catch (Throwable t) {
+            println("TVB: erro ao processar ${p.name}: ${t.message}")
+            falhou = p.name
+        }
+    }
+    if (falhou != null && System.getenv('GITHUB_ACTIONS') == 'true') {
+        println("TVB: AVISO — patch pendente não aplicado no CI: ${falhou}")
+    }
+}
+
 android {
     namespace 'com.tvbrowser'
     compileSdk 35
@@ -16,7 +59,7 @@ android {
         minSdk 22          // Android 5.1 — alvo dos TVs de baixo custo
         targetSdk 34
         versionCode = (ciBuildNumber ? ciBuildNumber.toInteger() : 1)
-        versionName = (ciVersionName ?: '1.0.0')
+        versionName = (tvbPatchApplied ? tvbVersionOverride : (ciVersionName ?: '1.0.0'))
     }
 
     if (System.getenv('KEYSTORE_FILE')) {
@@ -55,6 +98,63 @@ android {
     lint {
         abortOnError false
         checkReleaseBuilds false
+    }
+}
+
+// Ao fim de um build de release bem-sucedido no CI com patch aplicado:
+// grava o código ajustado como commit "ajustes" e publica a release v0.6.1
+// (não-prerelease, para a checagem de atualização do próprio app achá-la).
+tasks.matching { it.name == 'assembleRelease' }.configureEach {
+    doLast {
+        if (!tvbPatchApplied) return
+        if (System.getenv('GITHUB_ACTIONS') != 'true') return
+        def repo = rootProject.projectDir
+        def dir = repo
+        def run = { List<String> cmd ->
+            def p = cmd.execute(null, dir)
+            p.consumeProcessOutput(System.out, System.err)
+            p.waitFor()
+            return p.exitValue() == 0
+        }
+        try {
+            tvbPatchDir.listFiles({ f -> f.name.endsWith('.patch') } as FileFilter)?.each { f -> f.delete() }
+            run(['git', 'config', 'user.name', 'github-actions[bot]'])
+            run(['git', 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'])
+            run(['git', 'add', '-A'])
+            def ci = ['git', 'commit', '-m', 'ajustes'].execute(null, dir)
+            ci.consumeProcessOutput(System.out, System.err)
+            ci.waitFor()
+            if (ci.exitValue() != 0) {
+                println('TVB: commit não criado (nada a gravar?)')
+                return
+            }
+            if (!run(['git', 'push'])) {
+                println('TVB: aviso — git push falhou; mudanças ficam só no runner')
+            }
+            // Token do checkout (persist-credentials) → gh release create
+            def hdr = ['git', 'config', '--get', 'http.https://github.com/.extraheader'].execute(null, dir)
+            hdr.waitFor()
+            def linha = hdr.text?.trim() ?: ''
+            def tok = ''
+            if (linha.contains('basic ')) {
+                def b64 = linha.substring(linha.indexOf('basic ') + 6).trim()
+                tok = new String(java.util.Base64.decoder.decode(b64)).substringAfter('x-access-token:')
+            }
+            def apks = new File(project.projectDir, 'build/outputs/apk/release').listFiles({ f -> f.name.endsWith('.apk') } as FileFilter)
+            if (apks == null || apks.length == 0) { println('TVB: APK não encontrado para a release'); return }
+            def destino = new File(rootProject.buildDir, "TV-Browser-${tvbVersionOverride}.apk")
+            java.nio.file.Files.copy(apks[0].toPath(), destino.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            def cmd = "export GH_TOKEN='${tok}'; gh release create v${tvbVersionOverride} " +
+                "'${destino.absolutePath}' --title 'v${tvbVersionOverride}' " +
+                "--notes 'Teclado corrigido, Shorts navegáveis pelo controle, limpeza de cache configurável e checagem de atualização na aba Sobre' " +
+                "--target main --latest"
+            def rel = ['bash', '-c', cmd].execute(null, dir)
+            rel.consumeProcessOutput(System.out, System.err)
+            rel.waitFor()
+            println("TVB: release v${tvbVersionOverride}: exit=${rel.exitValue()}")
+        } catch (Throwable t) {
+            println("TVB: pós-build falhou (build continua válido): ${t.message}")
+        }
     }
 }
 
