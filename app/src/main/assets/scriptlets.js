@@ -455,7 +455,7 @@ function tvbNobab() {
     if (window.__tvbYtAds) { return; }
     window.__tvbYtAds = 1;
 
-    var PRUNE = ['adPlacements', 'adSlots', 'playerAds', 'adSafetyReason'];
+    var PRUNE = ['adPlacements', 'adSlots', 'playerAds', 'adSafetyReason', 'adBreaks'];
 
     function dirty(o) {
         if (!o || typeof o !== 'object') { return false; }
@@ -471,6 +471,22 @@ function tvbNobab() {
             try { delete o[PRUNE[i]]; } catch (e) {}
         }
         return o;
+    }
+
+    // Poda profunda: YouTube espalhou os anuncios por varias chaves aninhadas
+    // (ex.: /next traz adPlacements dentro de contents). Percorre com limite
+    // de profundidade para nao pesar em respostas grandes.
+    function deepClean(o, depth) {
+        if (!o || typeof o !== 'object' || depth > 8) { return; }
+        for (var k in o) {
+            if (!Object.prototype.hasOwnProperty.call(o, k)) { continue; }
+            if (PRUNE.indexOf(k) !== -1) {
+                try { delete o[k]; } catch (e) {}
+                continue;
+            }
+            var v = o[k];
+            if (v && typeof v === 'object') { deepClean(v, depth + 1); }
+        }
     }
 
     function isAdUrl(u) {
@@ -521,7 +537,9 @@ function tvbNobab() {
             try {
                 var inp2 = arguments[0];
                 var url2 = (typeof inp2 === 'string') ? inp2 : (inp2 && inp2.url) || '';
-                if (url2.indexOf('/youtubei/v1/player') !== -1) {
+                // Qualquer chamada innertube pode trazer anuncios aninhados
+                // (player, next, browse) — poda profunda em todas.
+                if (url2.indexOf('/youtubei/v1/') !== -1) {
                     return p.then(function (resp) {
                         try {
                             if (!resp || !resp.ok || !resp.clone) { return resp; }
@@ -529,7 +547,7 @@ function tvbNobab() {
                                 try {
                                     var o = origParse.call(JSON, t);
                                     if (dirty(o)) {
-                                        clean(o);
+                                        deepClean(o, 0);
                                         return new Response(JSON.stringify(o), {
                                             status: resp.status,
                                             headers: { 'Content-Type': 'application/json' }
@@ -568,7 +586,7 @@ function tvbNobab() {
                     }, 1);
                     return;
                 }
-                if (String(x.__tvbUrl || '').indexOf('/youtubei/v1/player') !== -1) {
+                if (String(x.__tvbUrl || '').indexOf('/youtubei/v1/') !== -1) {
                     x.addEventListener('readystatechange', function () {
                         try {
                             if (x.readyState !== 4) { return; }
@@ -576,13 +594,13 @@ function tvbNobab() {
                             // e o JSON.parse interceptado nunca ve o texto. Poda o
                             // objeto ja parseado (furo que deixava pre-roll passar)
                             if (x.responseType === 'json') {
-                                if (dirty(x.response)) { clean(x.response); }
+                                if (dirty(x.response)) { deepClean(x.response, 0); }
                                 return;
                             }
                             if (typeof x.responseText !== 'string') { return; }
                             var o = origParse.call(JSON, x.responseText);
                             if (dirty(o)) {
-                                clean(o);
+                                deepClean(o, 0);
                                 var t = JSON.stringify(o);
                                 Object.defineProperty(x, 'responseText', { value: t, configurable: true });
                                 if (!x.responseType || x.responseType === 'text') {
@@ -659,46 +677,6 @@ function tvbNobab() {
     addStyle();
     document.addEventListener('DOMContentLoaded', addStyle);
 
-    // Eliminacao de anuncio orientada a eventos: 'play'/'playing'/'timeupdate'
-    // disparam no instante em que o anuncio comeca, sem esperar o proximo
-    // tick de 500ms (esse atraso era o que deixava o anuncio aparecer
-    // travando antes de cair no video). Enquanto um anuncio toca, silencia
-    // e leva o video dele ao fim — encerra pre-roll e mid-roll mesmo sem
-    // botao de pular, cobrindo WebViews antigos onde a poda perde a corrida
-    // contra o script inline. Ao terminar, restaura o mute para o video
-    // real voltar com som.
-    function adPlayer() {
-        return document.getElementById('movie_player') ||
-            document.getElementById('shorts-player');
-    }
-
-    function adTick() {
-        var mp = adPlayer();
-        var showing = mp && mp.classList && mp.classList.contains('ad-showing');
-        var av = mp && mp.querySelector ? mp.querySelector('video') : null;
-        if (!showing) {
-            if (av && av.__tvbAdMute) {
-                try { av.muted = av.__tvbAdPrevMuted === true; } catch (e) {}
-                av.__tvbAdMute = 0;
-            }
-            return;
-        }
-        if (!av) { return; }
-        if (!av.__tvbAdMute && !av.muted) {
-            av.__tvbAdPrevMuted = av.muted === true;
-            av.muted = true;
-            av.__tvbAdMute = 1;
-        }
-        if (av.duration > 0 && isFinite(av.duration) &&
-            av.currentTime < av.duration - 0.5) {
-            av.currentTime = av.duration;
-        }
-    }
-
-    document.addEventListener('play', adTick, true);
-    document.addEventListener('playing', adTick, true);
-    document.addEventListener('timeupdate', adTick, true);
-
     function tick() {
         try {
             if (dirty(window.ytInitialPlayerResponse)) { clean(window.ytInitialPlayerResponse); }
@@ -709,10 +687,37 @@ function tvbNobab() {
                     try { b[j].click(); } catch (e) {}
                 }
             }
-            // Vigia de seguranca no tick: o caminho rapido agora sao os
-            // eventos de video (adTick abaixo). Aqui cobre casos em que os
-            // eventos nao chegam, como pagina em segundo plano.
-            adTick();
+            // Rede de seguranca: a classe ad-showing so existe enquanto um
+            // anuncio esta de fato tocando. Fluxo em 3 passos para NAO dar a
+            // sensacao de "travou e bugou":
+            //   1) silencia o video do anuncio na hora (sem som gritando);
+            //   2) deixa o botao "Pular" (clicado acima) encerrar o anuncio;
+            //   3) so depois de 1,2 s sem pular, leva o video do anuncio ao
+            //      fim — o intervalo da tempo de o proximo video carregar,
+            //      evitando a transicao engasgada que parecia bug.
+            var mp = document.getElementById('movie_player') ||
+                document.getElementById('shorts-player');
+            var av = mp && mp.querySelector ? mp.querySelector('video') : null;
+            if (mp && mp.classList && mp.classList.contains('ad-showing')) {
+                if (av) {
+                    if (!av.__tvbAdMuted) {
+                        try { av.__tvbPrevMuted = av.muted === true; } catch (e) {}
+                        try { av.muted = true; } catch (e) {}
+                        av.__tvbAdMuted = 1;
+                        av.__tvbAdSince = Date.now();
+                    }
+                    var held = Date.now() - (av.__tvbAdSince || 0);
+                    if (held > 1200 && av.duration > 0 && isFinite(av.duration) &&
+                        av.currentTime < av.duration - 0.5) {
+                        av.currentTime = av.duration;
+                    }
+                }
+            } else if (av && av.__tvbAdMuted) {
+                // Anuncio acabou: devolve o audio ao video real.
+                try { av.muted = av.__tvbPrevMuted === true; } catch (e) {}
+                av.__tvbAdMuted = 0;
+                av.__tvbAdSince = 0;
+            }
         } catch (e) {}
     }
 
