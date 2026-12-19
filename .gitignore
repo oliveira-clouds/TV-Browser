@@ -19,6 +19,11 @@ rust-core/target/
 .vscode/
 .DS_Store
 
-# Assinatura local
+# Assinatura — NUNCA commitar chave de assinatura
 *.keystore
-!debug.keystore
+*.keystore.b64
+*.jks
+*.jks.b64
+*.p12
+keystore.properties
+signing.properties
