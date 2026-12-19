@@ -27,3 +27,6 @@ rust-core/target/
 *.p12
 keystore.properties
 signing.properties
+
+# Kotlin/Gradle gerados em runtime
+.kotlin/
