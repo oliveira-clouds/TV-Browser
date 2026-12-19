@@ -453,6 +453,10 @@ function tvbNobab() {
 ===yt-player-ads.js
 (function () {
     if (window.__tvbYtAds) { return; }
+    // Restrito ao YouTube: se este bloco chegar a ser injetado em outro site
+    // (futuro caminho de injecao), nao paga CPU de nada lá.
+    var host = (location && location.hostname) || '';
+    if (!/(^|\.)youtube\.com$|(^|\.)youtube-nocookie\.com$|(^|\.)youtu\.be$/.test(host)) { return; }
     window.__tvbYtAds = 1;
 
     var PRUNE = ['adPlacements', 'adSlots', 'playerAds', 'adSafetyReason', 'adBreaks'];
@@ -680,13 +684,6 @@ function tvbNobab() {
     function tick() {
         try {
             if (dirty(window.ytInitialPlayerResponse)) { clean(window.ytInitialPlayerResponse); }
-            var i, j, b;
-            for (i = 0; i < SKIP.length; i++) {
-                b = document.querySelectorAll(SKIP[i]);
-                for (j = 0; j < b.length; j++) {
-                    try { b[j].click(); } catch (e) {}
-                }
-            }
             // Rede de seguranca: a classe ad-showing so existe enquanto um
             // anuncio esta de fato tocando. Fluxo em 3 passos para NAO dar a
             // sensacao de "travou e bugou":
@@ -699,6 +696,13 @@ function tvbNobab() {
                 document.getElementById('shorts-player');
             var av = mp && mp.querySelector ? mp.querySelector('video') : null;
             if (mp && mp.classList && mp.classList.contains('ad-showing')) {
+                // Pular so enquanto o anuncio esta de fato na tela: o botao so
+                // existe nesse estado — 1 busca dentro do player em vez de 9
+                // varreduras do documento inteiro a cada 500 ms (CPU ociosa).
+                var i, b = mp.querySelectorAll(SKIP.join(','));
+                for (i = 0; i < b.length; i++) {
+                    try { b[i].click(); } catch (e) {}
+                }
                 if (av) {
                     if (!av.__tvbAdMuted) {
                         try { av.__tvbPrevMuted = av.muted === true; } catch (e) {}
