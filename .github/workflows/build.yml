@@ -67,21 +67,18 @@ jobs:
         working-directory: rust-core
         run: cargo ndk -t armv7-linux-androideabi -t aarch64-linux-android -P 22 -o ../app/src/main/jniLibs build --release
 
-      - name: Preparar keystore de assinatura
+      # Assinatura vem SOMENTE dos segredos do repositório — sem fallback e
+      # sem senha no código. Segredos exigidos: KEYSTORE_BASE64,
+      # KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD.
+      - name: Preparar keystore de assinatura (dos segredos do repositório)
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > release.keystore
-            echo "KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
-          else
-            keytool -genkeypair -keystore release.keystore -alias tvb -keyalg RSA -keysize 2048 -validity 10000 -storepass tvbpass -keypass tvbpass -dname "CN=TV Browser,O=TVBrowser,C=BR"
-            echo "KEYSTORE_PASSWORD=tvbpass" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=tvb" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=tvbpass" >> "$GITHUB_ENV"
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Segredos de assinatura ausentes. Configure em Settings → Secrets and variables → Actions os 4 segredos: KEYSTORE_BASE64 (keystore em Base64), KEYSTORE_PASSWORD, KEY_ALIAS e KEY_PASSWORD."
+            exit 1
           fi
+          echo "$KEYSTORE_B64" | base64 -d > release.keystore
           echo "KEYSTORE_FILE=$PWD/release.keystore" >> "$GITHUB_ENV"
 
       - name: Versão do build (versionCode/versionName automáticos)
@@ -92,7 +89,12 @@ jobs:
           echo "VERSION_NAME=$VER" >> "$GITHUB_ENV"
           echo "Build $GITHUB_RUN_NUMBER → versão $VER"
 
+      # Senhas ficam restritas a este passo (env de passo, não GITHUB_ENV)
       - name: Gerar APK release
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon
 
       - name: Renomear APK com a versão
