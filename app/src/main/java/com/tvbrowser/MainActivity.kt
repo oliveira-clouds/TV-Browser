@@ -618,6 +618,9 @@ class MainActivity : Activity() {
             useWideViewPort = true
             loadWithOverviewMode = true
             cacheMode = WebSettings.LOAD_DEFAULT
+            // Desempenho/renderização (item 4): o WebView da TV inflava o texto
+            // com a escala de fonte do sistema — “zoom esquisito”. Trava em 100%.
+            textZoom = 100
             setGeolocationEnabled(false)
             if (Build.VERSION.SDK_INT >= 27) safeBrowsingEnabled = false
         }
@@ -743,6 +746,8 @@ class MainActivity : Activity() {
         }
 
         wv.webChromeClient = object : WebChromeClient() {
+            // Feedback de carregamento (item 5): barra fina mostra o progresso
+            // real da página — o app parece mais rapido e menos travado.
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 if (newProgress >= 100) {
                     loadProgress.visibility = View.GONE
@@ -812,6 +817,14 @@ class MainActivity : Activity() {
         topBar.visibility = View.GONE
 
         browserColumn.addView(topBar, LinearLayout.LayoutParams(-1, -2))
+        loadProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            visibility = View.GONE
+            progressTintList = ColorStateList.valueOf(0xFF22D3EE.toInt())
+            progressBackgroundTintList = ColorStateList.valueOf(0xFF13213D.toInt())
+        }
+        browserColumn.addView(loadProgress, LinearLayout.LayoutParams(-1, dp(3)))
         browserColumn.addView(wv, LinearLayout.LayoutParams(-1, 0, 1f))
 
         cursor.web = wv
@@ -836,17 +849,6 @@ class MainActivity : Activity() {
         menuPanel.visibility = View.GONE
 
         root.addView(browserColumn, FrameLayout.LayoutParams(-1, -1))
-
-        // Feedback de carregamento: barra fina no topo com o progresso real da
-        // página (WebChromeClient.onProgressChanged). Some ao terminar de carregar.
-        loadProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progress = 0
-            visibility = View.GONE
-            progressTintList = ColorStateList.valueOf(0xFF22D3EE.toInt())
-            progressBackgroundTintList = ColorStateList.valueOf(0xFF13213D.toInt())
-        }
-        root.addView(loadProgress, FrameLayout.LayoutParams(-1, dp(3)))
 
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
 
@@ -1446,6 +1448,23 @@ class MainActivity : Activity() {
 
     /** Pagina de Shorts: cima/baixo trocam de video em vez de mover o cursor. */
     private fun isShortsPage() = currentUrl.contains("youtube.com/shorts/", true)
+
+    /** Shorts: OK do controle pausa/retoma o Short atual. */
+    private fun shortsTogglePlay() {
+        wv.evaluateJavascript(
+            "(function(){try{var v=document.querySelector('#shorts-player video');" +
+                "if(!v){v=window.__tvbFindVid&&window.__tvbFindVid();}" +
+                "if(v){v.paused?v.play():v.pause()}}catch(e){}})()", null
+        )
+    }
+
+    /** Shorts: esquerda/direita do controle atrasam/avançam o Short em segundos. */
+    private fun shortsSeek(delta: Int) {
+        wv.evaluateJavascript(
+            "(function(d){try{var v=document.querySelector('#shorts-player video');" +
+                "if(!v)return;v.currentTime=Math.max(0,v.currentTime+d)}catch(e){}})($delta)", null
+        )
+    }
 
     private fun shortsNav(dir: Int) {
         wv.evaluateJavascript(
@@ -2299,19 +2318,23 @@ class MainActivity : Activity() {
                 return true
             }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (down && event.repeatCount == 0) cursor.startMove(CursorView.LEFT)
+                if (down && event.repeatCount == 0) {
+                    if (isShortsPage()) shortsSeek(-5) else cursor.startMove(CursorView.LEFT)
+                }
                 else if (up) cursor.stopMove(CursorView.LEFT)
                 return true
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (down && event.repeatCount == 0) cursor.startMove(CursorView.RIGHT)
+                if (down && event.repeatCount == 0) {
+                    if (isShortsPage()) shortsSeek(5) else cursor.startMove(CursorView.RIGHT)
+                }
                 else if (up) cursor.stopMove(CursorView.RIGHT)
                 return true
             }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                 if (down && event.repeatCount == 0) {
                     lastUserActionAt = System.currentTimeMillis()
-                    cursor.click()
+                    if (isShortsPage()) shortsTogglePlay() else cursor.click()
                 }
                 return true
             }
@@ -2365,6 +2388,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         wv.onResume()
+        wv.resumeTimers()
         PlayerSession.active = false
         if (PlayerSession.hasFailed(lastStream?.url)) lastStream = null
         if (PlayerSession.hasFailed(ytVideoUrl) || PlayerSession.hasFailed(ytAudioUrl)) {
@@ -2388,6 +2412,10 @@ class MainActivity : Activity() {
         super.onPause()
         cursor.stopAll()
         wv.onPause()
+        // Desempenho (item 4): pausa os timers de JS quando a tela do navegador
+        // nao esta visivel (atrás do player nativo ou em segundo plano),
+        // liberando CPU nas TVs de 1 GB. Volta simétrico no onResume.
+        wv.pauseTimers()
     }
 
     /** Aparelhos com pouca RAM: libera o que dá quando o sistema pede memória. */
