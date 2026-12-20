@@ -1,0 +1,7 @@
+# diagnóstico da tentativa de publicação
+config_erro=No signature of method: java.lang.String.substringAfter() is applicable for argument types: (String) values: [basic ]
+gitconfig_arquivo=true
+gitconfig_erro=No signature of method: java.lang.String.substringAfter() is applicable for argument types: (String) values: [basic ]
+token_len=0
+gh=nao-executado
+curl=nao-executado
