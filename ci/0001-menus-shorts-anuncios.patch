@@ -1,0 +1,403 @@
+diff --git a/app/src/main/assets/home.html b/app/src/main/assets/home.html
+index 065db1e..b76a3aa 100644
+--- a/app/src/main/assets/home.html
++++ b/app/src/main/assets/home.html
+@@ -599,13 +599,13 @@
+         <button type="button" class="action-row" onclick="doClearHistory()">
+           <span class="action-info">
+             <span class="action-title">Limpar Histórico de Navegação</span>
+-            <span class="action-sub">Apaga a lista de páginas visitadas recentemente</span>
++            <span class="action-sub">Apaga a lista de páginas visitadas</span>
+           </span>
+           <span class="state-text">Limpar</span>
+         </button>
+         <button type="button" class="action-row" onclick="if(window.TVB)TVB.clearCache()">
+           <span class="action-info">
+-            <span class="action-title">Limpar Cache de Páginas</span>
++            <span class="action-title">Limpar Cache</span>
+             <span class="action-sub">Remove arquivos temporários para liberar espaço</span>
+           </span>
+           <span class="state-text">Limpar</span>
+@@ -613,14 +613,14 @@
+         <button type="button" class="action-row" onclick="if(window.TVB)TVB.clearCookies()">
+           <span class="action-info">
+             <span class="action-title">Limpar Cookies e Dados de Sites</span>
+-            <span class="action-sub">Encerra logins e apaga sessões guardadas</span>
++            <span class="action-sub">Encerra sessões e limpa dados salvos pelos sites</span>
+           </span>
+           <span class="state-text">Limpar</span>
+         </button>
+         <button type="button" class="action-row" onclick="if(window.TVB)TVB.clearAll()">
+           <span class="action-info">
+             <span class="action-title">Limpar Tudo (Histórico + Cache + Cookies)</span>
+-            <span class="action-sub">Restaura uma navegação limpa mantendo seus favoritos salvos</span>
++            <span class="action-sub">Restaura navegação limpa sem apagar favoritos</span>
+           </span>
+           <span class="state-text on">Limpar Tudo</span>
+         </button>
+@@ -644,6 +644,15 @@
+         <p><strong>Recursos ativos:</strong> guia única com baixo consumo de memória, bloqueador nativo de anúncios e popups, cursor virtual por D-pad e reprodução em tela cheia com player oficial Android TV (Media3 Leanback).</p>
+         <p><strong>Dica de uso na TV:</strong> clique na barra superior ou aperte <strong>MENU</strong> para digitar rapidamente com o teclado compacto da TV, favoritar a página atual (☆) ou abrir opções rápidas.</p>
+       </div>
++      <div class="panel-list">
++        <button type="button" class="action-row" onclick="if(window.TVB)TVB.checkAppUpdate()">
++          <span class="action-info">
++            <span class="action-title">Verificar Atualização do App</span>
++            <span class="action-sub">Busca nova versão, baixa e abre o instalador pela TV</span>
++          </span>
++          <span class="state-text on">Verificar</span>
++        </button>
++      </div>
+     </section>
+   </main>
+ </div>
+@@ -833,12 +842,14 @@ function renderHistoryFull(){
+ function renderSettings(){
+   var box=document.getElementById('settingsList');
+   box.innerHTML='';
+-  var cfg={adblock:true,nativePlayer:true,desktopMode:false};
++  var cfg={adblock:true,nativePlayer:true,desktopMode:false,anon:false,clearExit:true};
+   try{if(window.TVB)cfg=JSON.parse(TVB.getSettings()||'{}')}catch(e){}
+   var defs=[
+     {key:'adblock',title:'Bloqueio de Anúncios (Adblock)',sub:'Bloqueia popups, banners e rastreadores nos sites',val:!!cfg.adblock},
+     {key:'nativePlayer',title:'Player Nativo Automático (Android TV)',sub:'Abre vídeos e transmissões compatíveis no player oficial da TV',val:!!cfg.nativePlayer},
+-    {key:'desktopMode',title:'Modo Desktop (Versão PC)',sub:'Carrega a versão completa de computador nos sites visitados',val:!!cfg.desktopMode}
++    {key:'desktopMode',title:'Modo Desktop (Versão PC)',sub:'Carrega a versão completa de computador nos sites visitados',val:!!cfg.desktopMode},
++    {key:'anon',title:'Modo Anônimo',sub:'Não grava histórico, cookies nem cache desta sessão',val:!!cfg.anon},
++    {key:'clearExit',title:'Limpar Cache ao Sair do App',sub:'Ao fechar, apaga arquivos temporários — login e favoritos ficam',val:!!cfg.clearExit}
+   ];
+   defs.forEach(function(item){
+     var btn=document.createElement('button');btn.type='button';btn.className='action-row';
+diff --git a/app/src/main/assets/scriptlets.js b/app/src/main/assets/scriptlets.js
+index ac3258e..5e5af1c 100644
+--- a/app/src/main/assets/scriptlets.js
++++ b/app/src/main/assets/scriptlets.js
+@@ -685,13 +685,17 @@ function tvbNobab() {
+         try {
+             if (dirty(window.ytInitialPlayerResponse)) { clean(window.ytInitialPlayerResponse); }
+             // Rede de seguranca: a classe ad-showing so existe enquanto um
+-            // anuncio esta de fato tocando. Fluxo em 3 passos para NAO dar a
+-            // sensacao de "travou e bugou":
++            // anuncio esta de fato tocando. Fluxo para NAO dar a sensacao de
++            // "travou e bugou":
+             //   1) silencia o video do anuncio na hora (sem som gritando);
+-            //   2) deixa o botao "Pular" (clicado acima) encerrar o anuncio;
+-            //   3) so depois de 1,2 s sem pular, leva o video do anuncio ao
+-            //      fim — o intervalo da tempo de o proximo video carregar,
+-            //      evitando a transicao engasgada que parecia bug.
++            //   2) clica no botao "Pular" assim que ele aparece;
++            //   3) se o quadro do anuncio CONGELAR (tempo parado de andar),
++            //      tenta UMA vez saltar para o fim; se mesmo assim nao acabar,
++            //      acelera 16x — o anuncio passa rapido com imagem em
++            //      movimento, em vez de um quadro congelado parecido com app
++            //      travado. Repetir o salto a cada tique (comportamento
++            //      antigo) interrompia o salto anterior em andamento e
++            //      mantinha o video congelado ate o anuncio acabar.
+             var mp = document.getElementById('movie_player') ||
+                 document.getElementById('shorts-player');
+             var av = mp && mp.querySelector ? mp.querySelector('video') : null;
+@@ -709,18 +713,41 @@ function tvbNobab() {
+                         try { av.muted = true; } catch (e) {}
+                         av.__tvbAdMuted = 1;
+                         av.__tvbAdSince = Date.now();
++                        av.__tvbAdSeek = 0;
++                        av.__tvbAdLastT = -1;
+                     }
+                     var held = Date.now() - (av.__tvbAdSince || 0);
+-                    if (held > 1200 && av.duration > 0 && isFinite(av.duration) &&
+-                        av.currentTime < av.duration - 0.5) {
+-                        av.currentTime = av.duration;
++                    var t = av.currentTime || 0;
++                    // Detecta congelamento: tempo corrente parou de andar entre
++                    // dois tiques enquanto o anuncio esta na tela.
++                    if (av.__tvbAdLastT >= 0 && held > 1200 &&
++                        Math.abs(t - av.__tvbAdLastT) < 0.2) {
++                        if (!av.__tvbAdSeek) {
++                            // 1a tentativa (unica): salto para o fim do anuncio
++                            av.__tvbAdSeek = 1;
++                            try {
++                                if (av.duration > 0 && isFinite(av.duration) &&
++                                    t < av.duration - 0.5) {
++                                    av.currentTime = av.duration - 0.1;
++                                }
++                            } catch (e) {}
++                        } else {
++                            // O salto nao encerrou: acelera 16x (imagem em
++                            // movimento passa rapido; ao terminar, o ritmo
++                            // volta ao normal no bloco abaixo).
++                            try { av.playbackRate = 16; } catch (e) {}
++                        }
+                     }
++                    av.__tvbAdLastT = t;
+                 }
+             } else if (av && av.__tvbAdMuted) {
+-                // Anuncio acabou: devolve o audio ao video real.
++                // Anuncio acabou: devolve o audio e a velocidade normal.
+                 try { av.muted = av.__tvbPrevMuted === true; } catch (e) {}
++                try { av.playbackRate = 1; } catch (e) {}
+                 av.__tvbAdMuted = 0;
+                 av.__tvbAdSince = 0;
++                av.__tvbAdSeek = 0;
++                av.__tvbAdLastT = -1;
+             }
+         } catch (e) {}
+     }
+diff --git a/app/src/main/java/com/tvbrowser/MainActivity.kt b/app/src/main/java/com/tvbrowser/MainActivity.kt
+index 8658952..678480b 100644
+--- a/app/src/main/java/com/tvbrowser/MainActivity.kt
++++ b/app/src/main/java/com/tvbrowser/MainActivity.kt
+@@ -397,6 +397,7 @@ class MainActivity : Activity() {
+     private lateinit var tabCleanBtn: Button
+     private lateinit var tabSettingsBtn: Button
+     private lateinit var tabAboutBtn: Button
++    private lateinit var tabCloseBtn: Button
+     private lateinit var loadProgress: ProgressBar
+ 
+     private var video: View? = null
+@@ -501,6 +502,8 @@ class MainActivity : Activity() {
+             .put("adblock", adblockEnabled)
+             .put("nativePlayer", nativePlayerEnabled)
+             .put("desktopMode", desktopMode)
++            .put("anon", anonymousMode)
++            .put("clearExit", BrowserPrefs.isClearOnExit(this@MainActivity))
+             .toString()
+ 
+         @JavascriptInterface
+@@ -519,6 +522,23 @@ class MainActivity : Activity() {
+                     BrowserPrefs.setDesktopMode(this@MainActivity, desktopMode)
+                     runOnUiThread { applyUserAgent() }
+                 }
++                "anon" -> {
++                    anonymousMode = !anonymousMode
++                    BrowserPrefs.setAnonymous(this@MainActivity, anonymousMode)
++                    runOnUiThread {
++                        applyAnonymousSettings()
++                        if (!anonymousMode) {
++                            runCatching {
++                                CookieManager.getInstance().removeAllCookies(null)
++                                CookieManager.getInstance().flush()
++                                WebStorage.getInstance().deleteAllData()
++                                wv.clearCache(true)
++                            }
++                            Toast.makeText(this@MainActivity, "Dados da sessão anônima descartados", Toast.LENGTH_SHORT).show()
++                        }
++                    }
++                }
++                "clearExit" -> BrowserPrefs.setClearOnExit(this@MainActivity, !BrowserPrefs.isClearOnExit(this@MainActivity))
+             }
+             return getSettings()
+         }
+@@ -533,6 +553,22 @@ class MainActivity : Activity() {
+             packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0"
+         }.getOrDefault("1.0")
+ 
++        @JavascriptInterface
++        fun checkAppUpdate() {
++            runOnUiThread {
++                Toast.makeText(this@MainActivity, "Verificando atualizações…", Toast.LENGTH_SHORT).show()
++                Updater.check(this@MainActivity) { msg, apkUrl ->
++                    if (apkUrl != null) {
++                        Updater.downloadAndInstall(this@MainActivity, apkUrl) { st ->
++                            Toast.makeText(this@MainActivity, st, Toast.LENGTH_LONG).show()
++                        }
++                    } else {
++                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
++                    }
++                }
++            }
++        }
++
+         @JavascriptInterface
+         fun openToolbar() {
+             runOnUiThread {
+@@ -1451,34 +1487,12 @@ class MainActivity : Activity() {
+     private fun isYoutubePage(url: String) =
+         url.contains("youtube.com", true) || url.contains("youtu.be", true)
+ 
+-    /** Pagina de Shorts: cima/baixo trocam de video em vez de mover o cursor. */
++    /** Página de Shorts: CH+/CH− (e PageUp/PageDown) passam de vídeo; as setas
++     *  movem o cursor do mouse normalmente e o OK clica (busca, curtir, etc.). */
+     private fun isShortsPage() = currentUrl.contains("youtube.com/shorts/", true)
+ 
+-    /** Shorts: OK do controle pausa/retoma o Short atual (vídeo maior visível). */
+-    private fun shortsTogglePlay() {
+-        wv.evaluateJavascript(
+-            "(function(){try{" +
+-                "var vs=document.querySelectorAll('#shorts-player video,ytd-reel-video-renderer video');" +
+-                "var v=null,area=0;for(var i=0;i<vs.length;i++){var r=vs[i].getBoundingClientRect();" +
+-                "var a=r.width*r.height;if(a>area){area=a;v=vs[i]}}" +
+-                "if(!v){v=window.__tvbFindVid&&window.__tvbFindVid();}" +
+-                "if(v){v.paused?v.play():v.pause()}}catch(e){}})()", null
+-        )
+-    }
+-
+-    /** Shorts: esquerda/direita do controle atrasam/avançam o Short em segundos. */
+-    private fun shortsSeek(delta: Int) {
+-        wv.evaluateJavascript(
+-            "(function(d){try{" +
+-                "var vs=document.querySelectorAll('#shorts-player video,ytd-reel-video-renderer video');" +
+-                "var v=null,area=0;for(var i=0;i<vs.length;i++){var r=vs[i].getBoundingClientRect();" +
+-                "var a=r.width*r.height;if(a>area){area=a;v=vs[i]}}" +
+-                "if(v){v.currentTime=Math.max(0,(v.currentTime||0)+d)}}catch(e){}})($delta)", null
+-        )
+-    }
+-
+     /**
+-     * Shorts: cima/baixo trocam de vídeo. Cadeia de tentativas porque o YouTube
++     * Shorts: CH+/CH− trocam de vídeo. Cadeia de tentativas porque o YouTube
+      * varia o DOM conforme o modo (desktop tem botões #navigation-button-*, o
+      * layout móvel não): 1) botão de navegação; 2) scrollIntoView no card atual
+      * (ytd-reel-video-renderer); 3) wheel no contêiner; 4) setas sintéticas.
+@@ -1755,7 +1769,7 @@ class MainActivity : Activity() {
+         tabCleanBtn = tabBtn("Limpeza") { activeMenuTab = 1; renderMenuContent() }
+         tabSettingsBtn = tabBtn("Configurações") { activeMenuTab = 2; renderMenuContent() }
+         tabAboutBtn = tabBtn("Sobre") { activeMenuTab = 3; renderMenuContent() }
+-        val btnCloseMenu = tabBtn("✕") { hideMenu() }.apply {
++        tabCloseBtn = tabBtn("✕") { hideMenu() }.apply {
+             background = pillBg(0xFF1E293B.toInt(), 0x44FFFFFF)
+             setOnFocusChangeListener { v, has ->
+                 v.background = pillBg(
+@@ -1770,7 +1784,7 @@ class MainActivity : Activity() {
+         tabsRow.addView(tabCleanBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
+         tabsRow.addView(tabSettingsBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
+         tabsRow.addView(tabAboutBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
+-        tabsRow.addView(btnCloseMenu, LinearLayout.LayoutParams(-2, -2))
++        tabsRow.addView(tabCloseBtn, LinearLayout.LayoutParams(-2, -2))
+ 
+         menuList = LinearLayout(this).apply {
+             orientation = LinearLayout.VERTICAL
+@@ -2052,10 +2066,26 @@ class MainActivity : Activity() {
+         // lista ficou vazia, o foco fica nas abas, como antes.
+         if (indiceAntes >= 0 && menuList.childCount > 0) {
+             val alvo = menuList.getChildAt(minOf(indiceAntes, menuList.childCount - 1))
+-            if (alvo?.isFocusable == true) alvo.requestFocus()
++            if (alvo?.isFocusable == true) {
++                alvo.requestFocus()
++                // Reforço após o layout: o ScrollView só consegue rolar até o
++                // item focado quando já tem as medidas prontas. Sem isso o
++                // foco “sumia” num item fora da área visível.
++                menuList.post {
++                    if (menuPanel.visibility == View.VISIBLE) alvo.requestFocus()
++                }
++            }
+         }
+     }
+ 
++    /** Aba do menu correspondente à lista mostrada (para devolver o foco). */
++    private fun abaAtivaMenu(): Button = when (activeMenuTab) {
++        0 -> tabHistBtn
++        1 -> tabCleanBtn
++        2 -> tabSettingsBtn
++        else -> tabAboutBtn
++    }
++
+     private fun showMenu(tab: Int) {
+         cursor.stopAll()
+         hideTvKeyboard()
+@@ -2075,6 +2105,11 @@ class MainActivity : Activity() {
+         menuPanel.visibility = View.GONE
+         updateTopBar()
+         wv.requestFocus()
++        // Página inicial (file:): re-renderiza para refletir o que mudou no
++        // menu oculto (configurações/limpeza) — nada de estado velho na tela.
++        if (currentUrl.startsWith("file:")) {
++            wv.evaluateJavascript("renderAll&&renderAll()", null)
++        }
+     }
+ 
+     private fun pillBg(fill: Int, stroke: Int, radiusDp: Int = 10, strokeDp: Int = 1) = GradientDrawable().apply {
+@@ -2317,6 +2352,30 @@ class MainActivity : Activity() {
+                 hideMenu()
+                 return true
+             }
++            // Navegação determinística no controle: ABA → 1º item da lista
++            // (baixo) e 1º item → ABA ATIVA (cima). Sem isso a busca de foco
++            // genérica às vezes caía na aba errada ou “perdia” o foco entre a
++            // lista e as abas.
++            if (down && (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN)) {
++                val foco = window.currentFocus
++                val emAba = foco === tabHistBtn || foco === tabCleanBtn ||
++                    foco === tabSettingsBtn || foco === tabAboutBtn || foco === tabCloseBtn
++                val idxItem = foco?.let { menuList.indexOfChild(it) } ?: -1
++                if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
++                    if (emAba) {
++                        val primeiro = (0 until menuList.childCount)
++                            .map { menuList.getChildAt(it) }
++                            .firstOrNull { it.isFocusable }
++                        primeiro?.requestFocus()
++                        return true
++                    }
++                    // Fim da lista: fica no último item, não escapa para fora
++                    if (idxItem >= 0 && idxItem >= menuList.childCount - 1) return true
++                } else if (idxItem == 0) {
++                    abaAtivaMenu().requestFocus()
++                    return true
++                }
++            }
+             return super.dispatchKeyEvent(event)
+         }
+ 
+@@ -2371,46 +2430,48 @@ class MainActivity : Activity() {
+ 
+         when (code) {
+             KeyEvent.KEYCODE_DPAD_UP -> {
+-                if (down && event.repeatCount == 0) {
+-                    if (isShortsPage()) shortsNav(-1) else cursor.startMove(CursorView.UP)
+-                }
++                if (down && event.repeatCount == 0) cursor.startMove(CursorView.UP)
+                 else if (up) cursor.stopMove(CursorView.UP)
+                 return true
+             }
+             KeyEvent.KEYCODE_DPAD_DOWN -> {
+-                if (down && event.repeatCount == 0) {
+-                    if (isShortsPage()) shortsNav(1) else cursor.startMove(CursorView.DOWN)
+-                }
++                if (down && event.repeatCount == 0) cursor.startMove(CursorView.DOWN)
+                 else if (up) cursor.stopMove(CursorView.DOWN)
+                 return true
+             }
+             KeyEvent.KEYCODE_DPAD_LEFT -> {
+-                if (down && event.repeatCount == 0) {
+-                    if (isShortsPage()) shortsSeek(-5) else cursor.startMove(CursorView.LEFT)
+-                }
++                if (down && event.repeatCount == 0) cursor.startMove(CursorView.LEFT)
+                 else if (up) cursor.stopMove(CursorView.LEFT)
+                 return true
+             }
+             KeyEvent.KEYCODE_DPAD_RIGHT -> {
+-                if (down && event.repeatCount == 0) {
+-                    if (isShortsPage()) shortsSeek(5) else cursor.startMove(CursorView.RIGHT)
+-                }
++                if (down && event.repeatCount == 0) cursor.startMove(CursorView.RIGHT)
+                 else if (up) cursor.stopMove(CursorView.RIGHT)
+                 return true
+             }
+             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                 if (down && event.repeatCount == 0) {
+                     lastUserActionAt = System.currentTimeMillis()
+-                    if (isShortsPage()) shortsTogglePlay() else cursor.click()
++                    cursor.click()
+                 }
+                 return true
+             }
++            // CH+/CH−: rola a página e, nos Shorts, passa de vídeo — as setas
++            // ficam livres para o cursor do mouse (buscar, curtir, comentar…).
+             KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
+-                if (down && video == null && !pseudoVideo) wv.scrollBy(0, -dp(360))
++                if (down && video == null && !pseudoVideo) {
++                    if (isShortsPage()) {
++                        if (event.repeatCount == 0) shortsNav(-1)
++                    } else wv.scrollBy(0, -dp(360))
++                }
+                 return true
+             }
+             KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+-                if (down && video == null && !pseudoVideo) wv.scrollBy(0, dp(360))
++                if (down && video == null && !pseudoVideo) {
++                    if (isShortsPage()) {
++                        if (event.repeatCount == 0) shortsNav(1)
++                    } else wv.scrollBy(0, dp(360))
++                }
+                 return true
+             }
+             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
