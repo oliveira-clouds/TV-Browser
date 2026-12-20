@@ -1,0 +1,1 @@
+ajustes: bloqueio de anuncios do YouTube igual ao do celular em WebViews antigos (TV)
