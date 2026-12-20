@@ -685,13 +685,17 @@ function tvbNobab() {
         try {
             if (dirty(window.ytInitialPlayerResponse)) { clean(window.ytInitialPlayerResponse); }
             // Rede de seguranca: a classe ad-showing so existe enquanto um
-            // anuncio esta de fato tocando. Fluxo em 3 passos para NAO dar a
-            // sensacao de "travou e bugou":
+            // anuncio esta de fato tocando. Fluxo para NAO dar a sensacao de
+            // "travou e bugou":
             //   1) silencia o video do anuncio na hora (sem som gritando);
-            //   2) deixa o botao "Pular" (clicado acima) encerrar o anuncio;
-            //   3) so depois de 1,2 s sem pular, leva o video do anuncio ao
-            //      fim — o intervalo da tempo de o proximo video carregar,
-            //      evitando a transicao engasgada que parecia bug.
+            //   2) clica no botao "Pular" assim que ele aparece;
+            //   3) se o quadro do anuncio CONGELAR (tempo parado de andar),
+            //      tenta UMA vez saltar para o fim; se mesmo assim nao acabar,
+            //      acelera 16x — o anuncio passa rapido com imagem em
+            //      movimento, em vez de um quadro congelado parecido com app
+            //      travado. Repetir o salto a cada tique (comportamento
+            //      antigo) interrompia o salto anterior em andamento e
+            //      mantinha o video congelado ate o anuncio acabar.
             var mp = document.getElementById('movie_player') ||
                 document.getElementById('shorts-player');
             var av = mp && mp.querySelector ? mp.querySelector('video') : null;
@@ -709,18 +713,41 @@ function tvbNobab() {
                         try { av.muted = true; } catch (e) {}
                         av.__tvbAdMuted = 1;
                         av.__tvbAdSince = Date.now();
+                        av.__tvbAdSeek = 0;
+                        av.__tvbAdLastT = -1;
                     }
                     var held = Date.now() - (av.__tvbAdSince || 0);
-                    if (held > 1200 && av.duration > 0 && isFinite(av.duration) &&
-                        av.currentTime < av.duration - 0.5) {
-                        av.currentTime = av.duration;
+                    var t = av.currentTime || 0;
+                    // Detecta congelamento: tempo corrente parou de andar entre
+                    // dois tiques enquanto o anuncio esta na tela.
+                    if (av.__tvbAdLastT >= 0 && held > 1200 &&
+                        Math.abs(t - av.__tvbAdLastT) < 0.2) {
+                        if (!av.__tvbAdSeek) {
+                            // 1a tentativa (unica): salto para o fim do anuncio
+                            av.__tvbAdSeek = 1;
+                            try {
+                                if (av.duration > 0 && isFinite(av.duration) &&
+                                    t < av.duration - 0.5) {
+                                    av.currentTime = av.duration - 0.1;
+                                }
+                            } catch (e) {}
+                        } else {
+                            // O salto nao encerrou: acelera 16x (imagem em
+                            // movimento passa rapido; ao terminar, o ritmo
+                            // volta ao normal no bloco abaixo).
+                            try { av.playbackRate = 16; } catch (e) {}
+                        }
                     }
+                    av.__tvbAdLastT = t;
                 }
             } else if (av && av.__tvbAdMuted) {
-                // Anuncio acabou: devolve o audio ao video real.
+                // Anuncio acabou: devolve o audio e a velocidade normal.
                 try { av.muted = av.__tvbPrevMuted === true; } catch (e) {}
+                try { av.playbackRate = 1; } catch (e) {}
                 av.__tvbAdMuted = 0;
                 av.__tvbAdSince = 0;
+                av.__tvbAdSeek = 0;
+                av.__tvbAdLastT = -1;
             }
         } catch (e) {}
     }

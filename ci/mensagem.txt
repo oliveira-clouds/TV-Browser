@@ -1,1 +1,0 @@
-ajustes: menus sincronizados, foco estável no controle, Shorts por CH+/- e anúncios sem travar

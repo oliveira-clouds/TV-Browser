@@ -599,13 +599,13 @@
         <button type="button" class="action-row" onclick="doClearHistory()">
           <span class="action-info">
             <span class="action-title">Limpar Histórico de Navegação</span>
-            <span class="action-sub">Apaga a lista de páginas visitadas recentemente</span>
+            <span class="action-sub">Apaga a lista de páginas visitadas</span>
           </span>
           <span class="state-text">Limpar</span>
         </button>
         <button type="button" class="action-row" onclick="if(window.TVB)TVB.clearCache()">
           <span class="action-info">
-            <span class="action-title">Limpar Cache de Páginas</span>
+            <span class="action-title">Limpar Cache</span>
             <span class="action-sub">Remove arquivos temporários para liberar espaço</span>
           </span>
           <span class="state-text">Limpar</span>
@@ -613,14 +613,14 @@
         <button type="button" class="action-row" onclick="if(window.TVB)TVB.clearCookies()">
           <span class="action-info">
             <span class="action-title">Limpar Cookies e Dados de Sites</span>
-            <span class="action-sub">Encerra logins e apaga sessões guardadas</span>
+            <span class="action-sub">Encerra sessões e limpa dados salvos pelos sites</span>
           </span>
           <span class="state-text">Limpar</span>
         </button>
         <button type="button" class="action-row" onclick="if(window.TVB)TVB.clearAll()">
           <span class="action-info">
             <span class="action-title">Limpar Tudo (Histórico + Cache + Cookies)</span>
-            <span class="action-sub">Restaura uma navegação limpa mantendo seus favoritos salvos</span>
+            <span class="action-sub">Restaura navegação limpa sem apagar favoritos</span>
           </span>
           <span class="state-text on">Limpar Tudo</span>
         </button>
@@ -643,6 +643,15 @@
         <p>Navegador leve desenvolvido para Android TV, TV Boxes de entrada e smartphones.</p>
         <p><strong>Recursos ativos:</strong> guia única com baixo consumo de memória, bloqueador nativo de anúncios e popups, cursor virtual por D-pad e reprodução em tela cheia com player oficial Android TV (Media3 Leanback).</p>
         <p><strong>Dica de uso na TV:</strong> clique na barra superior ou aperte <strong>MENU</strong> para digitar rapidamente com o teclado compacto da TV, favoritar a página atual (☆) ou abrir opções rápidas.</p>
+      </div>
+      <div class="panel-list">
+        <button type="button" class="action-row" onclick="if(window.TVB)TVB.checkAppUpdate()">
+          <span class="action-info">
+            <span class="action-title">Verificar Atualização do App</span>
+            <span class="action-sub">Busca nova versão, baixa e abre o instalador pela TV</span>
+          </span>
+          <span class="state-text on">Verificar</span>
+        </button>
       </div>
     </section>
   </main>
@@ -833,12 +842,14 @@ function renderHistoryFull(){
 function renderSettings(){
   var box=document.getElementById('settingsList');
   box.innerHTML='';
-  var cfg={adblock:true,nativePlayer:true,desktopMode:false};
+  var cfg={adblock:true,nativePlayer:true,desktopMode:false,anon:false,clearExit:true};
   try{if(window.TVB)cfg=JSON.parse(TVB.getSettings()||'{}')}catch(e){}
   var defs=[
     {key:'adblock',title:'Bloqueio de Anúncios (Adblock)',sub:'Bloqueia popups, banners e rastreadores nos sites',val:!!cfg.adblock},
     {key:'nativePlayer',title:'Player Nativo Automático (Android TV)',sub:'Abre vídeos e transmissões compatíveis no player oficial da TV',val:!!cfg.nativePlayer},
-    {key:'desktopMode',title:'Modo Desktop (Versão PC)',sub:'Carrega a versão completa de computador nos sites visitados',val:!!cfg.desktopMode}
+    {key:'desktopMode',title:'Modo Desktop (Versão PC)',sub:'Carrega a versão completa de computador nos sites visitados',val:!!cfg.desktopMode},
+    {key:'anon',title:'Modo Anônimo',sub:'Não grava histórico, cookies nem cache desta sessão',val:!!cfg.anon},
+    {key:'clearExit',title:'Limpar Cache ao Sair do App',sub:'Ao fechar, apaga arquivos temporários — login e favoritos ficam',val:!!cfg.clearExit}
   ];
   defs.forEach(function(item){
     var btn=document.createElement('button');btn.type='button';btn.className='action-row';

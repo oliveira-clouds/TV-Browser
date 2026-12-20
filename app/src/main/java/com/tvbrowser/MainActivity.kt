@@ -397,6 +397,7 @@ class MainActivity : Activity() {
     private lateinit var tabCleanBtn: Button
     private lateinit var tabSettingsBtn: Button
     private lateinit var tabAboutBtn: Button
+    private lateinit var tabCloseBtn: Button
     private lateinit var loadProgress: ProgressBar
 
     private var video: View? = null
@@ -501,6 +502,8 @@ class MainActivity : Activity() {
             .put("adblock", adblockEnabled)
             .put("nativePlayer", nativePlayerEnabled)
             .put("desktopMode", desktopMode)
+            .put("anon", anonymousMode)
+            .put("clearExit", BrowserPrefs.isClearOnExit(this@MainActivity))
             .toString()
 
         @JavascriptInterface
@@ -519,6 +522,23 @@ class MainActivity : Activity() {
                     BrowserPrefs.setDesktopMode(this@MainActivity, desktopMode)
                     runOnUiThread { applyUserAgent() }
                 }
+                "anon" -> {
+                    anonymousMode = !anonymousMode
+                    BrowserPrefs.setAnonymous(this@MainActivity, anonymousMode)
+                    runOnUiThread {
+                        applyAnonymousSettings()
+                        if (!anonymousMode) {
+                            runCatching {
+                                CookieManager.getInstance().removeAllCookies(null)
+                                CookieManager.getInstance().flush()
+                                WebStorage.getInstance().deleteAllData()
+                                wv.clearCache(true)
+                            }
+                            Toast.makeText(this@MainActivity, "Dados da sessão anônima descartados", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                "clearExit" -> BrowserPrefs.setClearOnExit(this@MainActivity, !BrowserPrefs.isClearOnExit(this@MainActivity))
             }
             return getSettings()
         }
@@ -532,6 +552,22 @@ class MainActivity : Activity() {
         fun getAppVersion(): String = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0"
         }.getOrDefault("1.0")
+
+        @JavascriptInterface
+        fun checkAppUpdate() {
+            runOnUiThread {
+                Toast.makeText(this@MainActivity, "Verificando atualizações…", Toast.LENGTH_SHORT).show()
+                Updater.check(this@MainActivity) { msg, apkUrl ->
+                    if (apkUrl != null) {
+                        Updater.downloadAndInstall(this@MainActivity, apkUrl) { st ->
+                            Toast.makeText(this@MainActivity, st, Toast.LENGTH_LONG).show()
+                        }
+                    } else {
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
 
         @JavascriptInterface
         fun openToolbar() {
@@ -1451,34 +1487,12 @@ class MainActivity : Activity() {
     private fun isYoutubePage(url: String) =
         url.contains("youtube.com", true) || url.contains("youtu.be", true)
 
-    /** Pagina de Shorts: cima/baixo trocam de video em vez de mover o cursor. */
+    /** Página de Shorts: CH+/CH− (e PageUp/PageDown) passam de vídeo; as setas
+     *  movem o cursor do mouse normalmente e o OK clica (busca, curtir, etc.). */
     private fun isShortsPage() = currentUrl.contains("youtube.com/shorts/", true)
 
-    /** Shorts: OK do controle pausa/retoma o Short atual (vídeo maior visível). */
-    private fun shortsTogglePlay() {
-        wv.evaluateJavascript(
-            "(function(){try{" +
-                "var vs=document.querySelectorAll('#shorts-player video,ytd-reel-video-renderer video');" +
-                "var v=null,area=0;for(var i=0;i<vs.length;i++){var r=vs[i].getBoundingClientRect();" +
-                "var a=r.width*r.height;if(a>area){area=a;v=vs[i]}}" +
-                "if(!v){v=window.__tvbFindVid&&window.__tvbFindVid();}" +
-                "if(v){v.paused?v.play():v.pause()}}catch(e){}})()", null
-        )
-    }
-
-    /** Shorts: esquerda/direita do controle atrasam/avançam o Short em segundos. */
-    private fun shortsSeek(delta: Int) {
-        wv.evaluateJavascript(
-            "(function(d){try{" +
-                "var vs=document.querySelectorAll('#shorts-player video,ytd-reel-video-renderer video');" +
-                "var v=null,area=0;for(var i=0;i<vs.length;i++){var r=vs[i].getBoundingClientRect();" +
-                "var a=r.width*r.height;if(a>area){area=a;v=vs[i]}}" +
-                "if(v){v.currentTime=Math.max(0,(v.currentTime||0)+d)}}catch(e){}})($delta)", null
-        )
-    }
-
     /**
-     * Shorts: cima/baixo trocam de vídeo. Cadeia de tentativas porque o YouTube
+     * Shorts: CH+/CH− trocam de vídeo. Cadeia de tentativas porque o YouTube
      * varia o DOM conforme o modo (desktop tem botões #navigation-button-*, o
      * layout móvel não): 1) botão de navegação; 2) scrollIntoView no card atual
      * (ytd-reel-video-renderer); 3) wheel no contêiner; 4) setas sintéticas.
@@ -1755,7 +1769,7 @@ class MainActivity : Activity() {
         tabCleanBtn = tabBtn("Limpeza") { activeMenuTab = 1; renderMenuContent() }
         tabSettingsBtn = tabBtn("Configurações") { activeMenuTab = 2; renderMenuContent() }
         tabAboutBtn = tabBtn("Sobre") { activeMenuTab = 3; renderMenuContent() }
-        val btnCloseMenu = tabBtn("✕") { hideMenu() }.apply {
+        tabCloseBtn = tabBtn("✕") { hideMenu() }.apply {
             background = pillBg(0xFF1E293B.toInt(), 0x44FFFFFF)
             setOnFocusChangeListener { v, has ->
                 v.background = pillBg(
@@ -1770,7 +1784,7 @@ class MainActivity : Activity() {
         tabsRow.addView(tabCleanBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
         tabsRow.addView(tabSettingsBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
         tabsRow.addView(tabAboutBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = gap })
-        tabsRow.addView(btnCloseMenu, LinearLayout.LayoutParams(-2, -2))
+        tabsRow.addView(tabCloseBtn, LinearLayout.LayoutParams(-2, -2))
 
         menuList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2052,8 +2066,24 @@ class MainActivity : Activity() {
         // lista ficou vazia, o foco fica nas abas, como antes.
         if (indiceAntes >= 0 && menuList.childCount > 0) {
             val alvo = menuList.getChildAt(minOf(indiceAntes, menuList.childCount - 1))
-            if (alvo?.isFocusable == true) alvo.requestFocus()
+            if (alvo?.isFocusable == true) {
+                alvo.requestFocus()
+                // Reforço após o layout: o ScrollView só consegue rolar até o
+                // item focado quando já tem as medidas prontas. Sem isso o
+                // foco “sumia” num item fora da área visível.
+                menuList.post {
+                    if (menuPanel.visibility == View.VISIBLE) alvo.requestFocus()
+                }
+            }
         }
+    }
+
+    /** Aba do menu correspondente à lista mostrada (para devolver o foco). */
+    private fun abaAtivaMenu(): Button = when (activeMenuTab) {
+        0 -> tabHistBtn
+        1 -> tabCleanBtn
+        2 -> tabSettingsBtn
+        else -> tabAboutBtn
     }
 
     private fun showMenu(tab: Int) {
@@ -2075,6 +2105,11 @@ class MainActivity : Activity() {
         menuPanel.visibility = View.GONE
         updateTopBar()
         wv.requestFocus()
+        // Página inicial (file:): re-renderiza para refletir o que mudou no
+        // menu oculto (configurações/limpeza) — nada de estado velho na tela.
+        if (currentUrl.startsWith("file:")) {
+            wv.evaluateJavascript("renderAll&&renderAll()", null)
+        }
     }
 
     private fun pillBg(fill: Int, stroke: Int, radiusDp: Int = 10, strokeDp: Int = 1) = GradientDrawable().apply {
@@ -2317,6 +2352,30 @@ class MainActivity : Activity() {
                 hideMenu()
                 return true
             }
+            // Navegação determinística no controle: ABA → 1º item da lista
+            // (baixo) e 1º item → ABA ATIVA (cima). Sem isso a busca de foco
+            // genérica às vezes caía na aba errada ou “perdia” o foco entre a
+            // lista e as abas.
+            if (down && (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN)) {
+                val foco = window.currentFocus
+                val emAba = foco === tabHistBtn || foco === tabCleanBtn ||
+                    foco === tabSettingsBtn || foco === tabAboutBtn || foco === tabCloseBtn
+                val idxItem = foco?.let { menuList.indexOfChild(it) } ?: -1
+                if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    if (emAba) {
+                        val primeiro = (0 until menuList.childCount)
+                            .map { menuList.getChildAt(it) }
+                            .firstOrNull { it.isFocusable }
+                        primeiro?.requestFocus()
+                        return true
+                    }
+                    // Fim da lista: fica no último item, não escapa para fora
+                    if (idxItem >= 0 && idxItem >= menuList.childCount - 1) return true
+                } else if (idxItem == 0) {
+                    abaAtivaMenu().requestFocus()
+                    return true
+                }
+            }
             return super.dispatchKeyEvent(event)
         }
 
@@ -2371,46 +2430,48 @@ class MainActivity : Activity() {
 
         when (code) {
             KeyEvent.KEYCODE_DPAD_UP -> {
-                if (down && event.repeatCount == 0) {
-                    if (isShortsPage()) shortsNav(-1) else cursor.startMove(CursorView.UP)
-                }
+                if (down && event.repeatCount == 0) cursor.startMove(CursorView.UP)
                 else if (up) cursor.stopMove(CursorView.UP)
                 return true
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
-                if (down && event.repeatCount == 0) {
-                    if (isShortsPage()) shortsNav(1) else cursor.startMove(CursorView.DOWN)
-                }
+                if (down && event.repeatCount == 0) cursor.startMove(CursorView.DOWN)
                 else if (up) cursor.stopMove(CursorView.DOWN)
                 return true
             }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (down && event.repeatCount == 0) {
-                    if (isShortsPage()) shortsSeek(-5) else cursor.startMove(CursorView.LEFT)
-                }
+                if (down && event.repeatCount == 0) cursor.startMove(CursorView.LEFT)
                 else if (up) cursor.stopMove(CursorView.LEFT)
                 return true
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (down && event.repeatCount == 0) {
-                    if (isShortsPage()) shortsSeek(5) else cursor.startMove(CursorView.RIGHT)
-                }
+                if (down && event.repeatCount == 0) cursor.startMove(CursorView.RIGHT)
                 else if (up) cursor.stopMove(CursorView.RIGHT)
                 return true
             }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                 if (down && event.repeatCount == 0) {
                     lastUserActionAt = System.currentTimeMillis()
-                    if (isShortsPage()) shortsTogglePlay() else cursor.click()
+                    cursor.click()
                 }
                 return true
             }
+            // CH+/CH−: rola a página e, nos Shorts, passa de vídeo — as setas
+            // ficam livres para o cursor do mouse (buscar, curtir, comentar…).
             KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
-                if (down && video == null && !pseudoVideo) wv.scrollBy(0, -dp(360))
+                if (down && video == null && !pseudoVideo) {
+                    if (isShortsPage()) {
+                        if (event.repeatCount == 0) shortsNav(-1)
+                    } else wv.scrollBy(0, -dp(360))
+                }
                 return true
             }
             KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
-                if (down && video == null && !pseudoVideo) wv.scrollBy(0, dp(360))
+                if (down && video == null && !pseudoVideo) {
+                    if (isShortsPage()) {
+                        if (event.repeatCount == 0) shortsNav(1)
+                    } else wv.scrollBy(0, dp(360))
+                }
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
