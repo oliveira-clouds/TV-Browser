@@ -1167,8 +1167,8 @@ class MainActivity : Activity() {
             if (res == null || res == "null" || res == "\"\"") {
                 if (res == "\"\"") {
                     // Verifica se realmente existe um alvo salvo (campo vazio) vs nenhum input focado
-                    wv.evaluateJavascript("window.__tvbTarget?'1':'':") { has ->
-                        if (has == "\"1\"") showTvKeyboard(forWeb = true, initialQuery = "")
+                    wv.evaluateJavascript("window.__tvbTarget?1:0") { has ->
+                        if (has == "1") showTvKeyboard(forWeb = true, initialQuery = "")
                     }
                 }
                 return@evaluateJavascript
