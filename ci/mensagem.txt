@@ -1,0 +1,1 @@
+ajustes: correcao de caractere extra no teclado web (campo vazio nao abria o teclado)
