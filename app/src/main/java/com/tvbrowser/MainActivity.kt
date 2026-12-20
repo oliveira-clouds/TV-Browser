@@ -269,12 +269,11 @@ private object Favorites {
     private val DEFAULTS = listOf(
         "YouTube" to "https://www.youtube.com",
         "Google" to "https://www.google.com",
-        "Globo" to "https://globo.com",
-        "Globoplay" to "https://globoplay.globo.com",
-        "UOL" to "https://www.uol.com.br",
-        "Terra" to "https://www.terra.com.br",
-        "G1" to "https://g1.globo.com",
-        "Mercado Livre" to "https://www.mercadolivre.com.br"
+        "Animes Digital" to "https://animesdigital.org",
+        "Animes Online" to "https://animesonlinecc.to",
+        "PobreFlix" to "https://www.pobreflixtv.gold",
+        "Canais Online" to "https://www.cxtv.com.br",
+        "G1" to "https://g1.globo.com"
     )
     private val items = ArrayList<FavItem>()
     private var loaded = false
