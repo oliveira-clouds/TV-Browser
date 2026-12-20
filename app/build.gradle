@@ -147,16 +147,19 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
             def ver = tvbReleaseVersion
             def tok = ''
             try {
+                // Captura em StringWriter (NÃO usar .text depois de consumir!)
+                def sw = new StringWriter()
                 def cfg = ['git', 'config', '--list'].execute(null, dir)
+                cfg.consumeProcessOutput(sw, sw)
                 cfg.waitFor()
-                cfg.text.split('\n').each { l ->
+                sw.toString().split('\n').each { l ->
                     if (tok.isEmpty() && l.contains('extraheader') && l.contains('basic ')) {
                         def b64 = l.substringAfter('basic ').trim()
                         if (b64) tok = new String(java.util.Base64.decoder.decode(b64)).substringAfter(':')
                     }
                 }
             } catch (Throwable t) { println("TVB: extração de token: ${t.message}") }
-            println("TVB: token para release: ${tok ? 'extraído' : 'VAZIO'}")
+            println("TVB: token para release: ${tok ? 'extraído (' + tok.length() + ' chars)' : 'VAZIO'}")
             if (tok.isEmpty()) { println('TVB: sem token — release não publicada'); return }
 
             def apks = new File(project.projectDir, 'build/outputs/apk/release').listFiles({ f -> f.name.endsWith('.apk') } as FileFilter)
