@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle b/app/build.gradle
-index 3c0faba..8a7a219 100644
+index 3c0faba..eb91009 100644
 --- a/app/build.gradle
 +++ b/app/build.gradle
 @@ -17,7 +17,7 @@ def ciVersionName = System.getenv('VERSION_NAME')?.trim()
@@ -7,7 +7,7 @@ index 3c0faba..8a7a219 100644
  def tvbPatchDir = rootProject.file('ci')
  def tvbPatchApplied = false
 -def tvbVersionOverride = '0.6.1'
-+def tvbVersionOverride = '0.6.2'
++def tvbVersionOverride = '0.6.3'
  
  // Publicação de release pendente: o arquivo .tvb-release (raiz) contém a
  // versão a publicar (ex.: 0.6.1). O build sai com essa versão e, se o CI
@@ -20,6 +20,15 @@ index 3c0faba..8a7a219 100644
              def publicada = false
              def ghExit = null
              def ghSaida = ''
+@@ -274,6 +274,8 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
+                 diag << 'fase=sucesso'
+                 tvbMarker.delete()
+                 new File(dir, 'ci/release-status.txt').delete()
++                run(['git', 'config', 'user.name', 'github-actions[bot]'])
++                run(['git', 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'])
+                 run(['git', 'add', '-A'])
+                 run(['git', 'commit', '-m', 'ajustes'])
+                 run(['git', 'push'])
 diff --git a/app/src/main/java/com/tvbrowser/MainActivity.kt b/app/src/main/java/com/tvbrowser/MainActivity.kt
 index 8368702..8658952 100644
 --- a/app/src/main/java/com/tvbrowser/MainActivity.kt
