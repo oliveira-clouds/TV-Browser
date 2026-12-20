@@ -189,12 +189,38 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
                 } catch (Throwable t) { diag << "gitconfig_erro=${t.message}" }
             }
             diag << "token_len=${tok.length()}"
+            diag << "env_github_token=${System.getenv('GITHUB_TOKEN') != null}"
             println("TVB: token para release: ${tok ? 'extraído (' + tok.length() + ' chars)' : 'VAZIO'} | ${diag.join(', ')}")
-            if (tok.isEmpty()) { println('TVB: sem token — release não publicada'); gravarDiagnostico(dir, diag, null, null, null); return }
+
+            // Diagnóstico visível fora do Actions: grava o estado atual em
+            // ci/release-status.txt e envia como commit (sem segredos).
+            def publicarDiag = { String fase ->
+                if (System.getenv('GITHUB_ACTIONS') != 'true') return
+                try {
+                    def f = new File(dir, 'ci/release-status.txt')
+                    f.parentFile?.mkdirs()
+                    f.text = "# release ${ver} — fase ${fase}\n" + diag.join('\n')
+                    run(['git', 'config', 'user.name', 'github-actions[bot]'])
+                    run(['git', 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'])
+                    run(['git', 'add', '-A'])
+                    def c = ['git', 'commit', '-m', 'ajustes'].execute(null, dir)
+                    c.consumeProcessOutput(System.out, System.err)
+                    c.waitFor()
+                    if (c.exitValue() == 0) {
+                        def p = run(['git', 'push'])
+                        diag << "diag_${fase}: push=${p}"
+                    } else {
+                        diag << "diag_${fase}: commit_vazio"
+                    }
+                } catch (Throwable t) { diag << "diag_erro=${t.message}" }
+            }
+
+            if (tok.isEmpty()) { diag << 'fase=sem-token'; publicarDiag('antes'); return }
 
             def apks = new File(project.projectDir, 'build/outputs/apk/release').listFiles({ f -> f.name.endsWith('.apk') } as FileFilter)
             if (apks == null || apks.length == 0) { println('TVB: APK não encontrado para a release'); return }
             def destino = new File(rootProject.buildDir, "TV-Browser-${ver}.apk")
+            destino.parentFile.mkdirs()
             java.nio.file.Files.copy(apks[0].toPath(), destino.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
 
             def notes = 'Teclado corrigido, Shorts navegáveis pelo controle, limpeza de cache configurável e checagem de atualização na aba Sobre'
@@ -245,6 +271,7 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
             }
 
             if (publicada) {
+                diag << 'fase=sucesso'
                 tvbMarker.delete()
                 new File(dir, 'ci/release-status.txt').delete()
                 run(['git', 'add', '-A'])
@@ -252,41 +279,17 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
                 run(['git', 'push'])
                 println("TVB: release v${ver} publicada e marcador removido")
             } else {
+                diag << 'fase=falha'
+                diag << "gh_saida=${ghSaida.take(700)}"
+                diag << (curlHttp == null ? 'curl=nao-executado' : "curl_http=${curlHttp}")
+                diag << "curl_saida=${curlSaida.take(700)}"
+                publicarDiag('resultado')
                 println('TVB: release NÃO publicada — marcador mantido para nova tentativa')
-                gravarDiagnostico(dir, diag, ghSaida, curlHttp, curlSaida)
             }
         } catch (Throwable t) {
             println("TVB: pós-build falhou (build continua válido): ${t.message}")
         }
     }
-}
-
-// Diagnóstico temporário (sem segredos): grava o que falhou na publicação e
-// envia como commit para que o resultado fique legível fora do Actions.
-def gravarDiagnostico(File dir, List diag, String ghSaida, String curlHttp, String curlSaida) {
-    if (System.getenv('GITHUB_ACTIONS') != 'true') return
-    try {
-        def f = new File(dir, 'ci/release-status.txt')
-        f.parentFile?.mkdirs()
-        f.text = "# diagnóstico da tentativa de publicação\n" +
-            diag.join('\n') + "\n" +
-            (ghSaida == null ? "gh=nao-executado\n" : "gh_saida=${ghSaida.take(700)}\n") +
-            (curlHttp == null ? "curl=nao-executado\n" : "curl_http=${curlHttp}\ncurl_saida=${curlSaida.take(700)}\n")
-        def run = { List<String> cmd ->
-            def p = cmd.execute(null, dir)
-            p.consumeProcessOutput(System.out, System.err)
-            p.waitFor()
-            return p.exitValue() == 0
-        }
-        run(['git', 'config', 'user.name', 'github-actions[bot]'])
-        run(['git', 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'])
-        if (run(['git', 'add', '-A'])) {
-            def ci = ['git', 'commit', '-m', 'ajustes'].execute(null, dir)
-            ci.consumeProcessOutput(System.out, System.err)
-            ci.waitFor()
-            if (ci.exitValue() == 0) run(['git', 'push'])
-        }
-    } catch (Throwable t) { println("TVB: diagnóstico: ${t.message}") }
 }
 
 dependencies {
