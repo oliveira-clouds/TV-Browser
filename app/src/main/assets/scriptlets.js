@@ -459,6 +459,40 @@ function tvbNobab() {
     if (!/(^|\.)youtube\.com$|(^|\.)youtube-nocookie\.com$|(^|\.)youtu\.be$/.test(host)) { return; }
     window.__tvbYtAds = 1;
 
+    // Service Worker do YouTube (sw.js): requisicoes feitas DENTRO do worker
+    // nao passam nem pelos hooks desta pagina nem pelo shouldInterceptRequest
+    // do WebView (furo por onde parte do trafego de ad escapava). Desarma o
+    // registro e desregistra os existentes — sem SW, todo o trafego passa
+    // pelo contexto da pagina, onde fetch/XHR estao interceptados (mesma
+    // tese do Brave ao interceptar o Service Worker).
+    try {
+        var sw = navigator.serviceWorker;
+        if (sw) {
+            try {
+                sw.register = function () {
+                    return Promise.reject(new Error('tvb-adblock'));
+                };
+            } catch (e) {}
+            if (typeof sw.getRegistrations === 'function') {
+                var swSweep = function () {
+                    try {
+                        sw.getRegistrations().then(function (rs) {
+                            for (var i = 0; i < rs.length; i++) {
+                                try { rs[i].unregister(); } catch (e) {}
+                            }
+                        }).catch(function () {});
+                    } catch (e) {}
+                };
+                swSweep();
+                var swN = 0;
+                var swIv = setInterval(function () {
+                    swSweep();
+                    if (++swN >= 30) { clearInterval(swIv); }
+                }, 2000);
+            }
+        }
+    } catch (e) {}
+
     var PRUNE = ['adPlacements', 'adSlots', 'playerAds', 'adSafetyReason', 'adBreaks'];
 
     function dirty(o) {
@@ -681,28 +715,52 @@ function tvbNobab() {
     addStyle();
     document.addEventListener('DOMContentLoaded', addStyle);
 
+    // 7) Anti-adblock: o aviso "bloqueadores de anuncios violam a politica"
+    // aparece quando o YouTube tenta exibir um ad e nao consegue. Remove o
+    // dialogo e retoma o video — na TV nao existe clique para dispensar.
+    function sweepAntiAdblock() {
+        try {
+            var em = document.querySelector(
+                'ytd-enforcement-message-view-model,.ytd-enforcement-message-view-model');
+            if (!em) { return; }
+            var box = null, cur = em;
+            for (var i = 0; i < 6 && cur; i++) {
+                var p = cur.parentNode;
+                if (!p) { break; }
+                var tn = (p.tagName || '').toUpperCase();
+                if (tn === 'TP-YT-PAPER-DIALOG' || tn === 'YT-POPUP-CONTAINER' ||
+                    (p.id && String(p.id) === 'dialog')) { box = p; break; }
+                cur = p;
+            }
+            var target = box || em;
+            if (target && target.parentNode) { target.parentNode.removeChild(target); }
+            var mp2 = document.getElementById('movie_player') ||
+                document.getElementById('shorts-player');
+            try { if (mp2 && mp2.playVideo) { mp2.playVideo(); } } catch (e) {}
+            var v2 = document.querySelector('video.html5-main-video');
+            try { if (v2 && v2.paused) { v2.play(); } } catch (e) {}
+        } catch (e) {}
+    }
+
     function tick() {
         try {
             if (dirty(window.ytInitialPlayerResponse)) { clean(window.ytInitialPlayerResponse); }
-            // Rede de seguranca: a classe ad-showing so existe enquanto um
-            // anuncio esta de fato tocando. Fluxo para NAO dar a sensacao de
-            // "travou e bugou":
-            //   1) silencia o video do anuncio na hora (sem som gritando);
+            sweepAntiAdblock();
+            // A classe ad-showing so existe enquanto um anuncio esta de fato
+            // tocando. Estrategia Brave: o usuario NAO ve o anuncio —
+            //   1) silencia o video do anuncio na hora;
             //   2) clica no botao "Pular" assim que ele aparece;
-            //   3) se o quadro do anuncio CONGELAR (tempo parado de andar),
-            //      tenta UMA vez saltar para o fim; se mesmo assim nao acabar,
-            //      acelera 16x — o anuncio passa rapido com imagem em
-            //      movimento, em vez de um quadro congelado parecido com app
-            //      travado. Repetir o salto a cada tique (comportamento
-            //      antigo) interrompia o salto anterior em andamento e
-            //      mantinha o video congelado ate o anuncio acabar.
+            //   3) salta direto para o fim do video do anuncio — o evento
+            //      ended encerra a secao de ad e devolve o conteudo. Repete a
+            //      cada tique enquanto ad-showing: anuncio em sequencia (pod)
+            //      tambem e' saltado assim que chega. Sem duracao util, 16x
+            //      so para a tela nao prender.
             var mp = document.getElementById('movie_player') ||
                 document.getElementById('shorts-player');
             var av = mp && mp.querySelector ? mp.querySelector('video') : null;
             if (mp && mp.classList && mp.classList.contains('ad-showing')) {
-                // Pular so enquanto o anuncio esta de fato na tela: o botao so
-                // existe nesse estado — 1 busca dentro do player em vez de 9
-                // varreduras do documento inteiro a cada 500 ms (CPU ociosa).
+                // O botao so existe nesse estado — 1 busca dentro do player
+                // em vez de varreduras do documento inteiro a cada 500 ms.
                 var i, b = mp.querySelectorAll(SKIP.join(','));
                 for (i = 0; i < b.length; i++) {
                     try { b[i].click(); } catch (e) {}
@@ -712,42 +770,20 @@ function tvbNobab() {
                         try { av.__tvbPrevMuted = av.muted === true; } catch (e) {}
                         try { av.muted = true; } catch (e) {}
                         av.__tvbAdMuted = 1;
-                        av.__tvbAdSince = Date.now();
-                        av.__tvbAdSeek = 0;
-                        av.__tvbAdLastT = -1;
                     }
-                    var held = Date.now() - (av.__tvbAdSince || 0);
                     var t = av.currentTime || 0;
-                    // Detecta congelamento: tempo corrente parou de andar entre
-                    // dois tiques enquanto o anuncio esta na tela.
-                    if (av.__tvbAdLastT >= 0 && held > 1200 &&
-                        Math.abs(t - av.__tvbAdLastT) < 0.2) {
-                        if (!av.__tvbAdSeek) {
-                            // 1a tentativa (unica): salto para o fim do anuncio
-                            av.__tvbAdSeek = 1;
-                            try {
-                                if (av.duration > 0 && isFinite(av.duration) &&
-                                    t < av.duration - 0.5) {
-                                    av.currentTime = av.duration - 0.1;
-                                }
-                            } catch (e) {}
-                        } else {
-                            // O salto nao encerrou: acelera 16x (imagem em
-                            // movimento passa rapido; ao terminar, o ritmo
-                            // volta ao normal no bloco abaixo).
-                            try { av.playbackRate = 16; } catch (e) {}
-                        }
+                    if (av.duration > 0 && isFinite(av.duration) &&
+                        t < av.duration - 0.3) {
+                        try { av.currentTime = av.duration - 0.3; } catch (e) {}
+                    } else {
+                        try { av.playbackRate = 16; } catch (e) {}
                     }
-                    av.__tvbAdLastT = t;
                 }
             } else if (av && av.__tvbAdMuted) {
                 // Anuncio acabou: devolve o audio e a velocidade normal.
                 try { av.muted = av.__tvbPrevMuted === true; } catch (e) {}
                 try { av.playbackRate = 1; } catch (e) {}
                 av.__tvbAdMuted = 0;
-                av.__tvbAdSince = 0;
-                av.__tvbAdSeek = 0;
-                av.__tvbAdLastT = -1;
             }
         } catch (e) {}
     }
