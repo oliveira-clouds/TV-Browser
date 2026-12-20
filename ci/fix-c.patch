@@ -1,0 +1,52 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 3c0faba..8a7a219 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -17,7 +17,7 @@ def ciVersionName = System.getenv('VERSION_NAME')?.trim()
+ // ---------------------------------------------------------------------------
+ def tvbPatchDir = rootProject.file('ci')
+ def tvbPatchApplied = false
+-def tvbVersionOverride = '0.6.1'
++def tvbVersionOverride = '0.6.2'
+ 
+ // Publicação de release pendente: o arquivo .tvb-release (raiz) contém a
+ // versão a publicar (ex.: 0.6.1). O build sai com essa versão e, se o CI
+@@ -223,7 +223,7 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
+             destino.parentFile.mkdirs()
+             java.nio.file.Files.copy(apks[0].toPath(), destino.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+ 
+-            def notes = 'Teclado corrigido, Shorts navegáveis pelo controle, limpeza de cache configurável e checagem de atualização na aba Sobre'
++            def notes = 'Ajustes de foco nos menus: o controle remoto mantém o foco no mesmo item ao ligar/desligar opções'
+             def publicada = false
+             def ghExit = null
+             def ghSaida = ''
+diff --git a/app/src/main/java/com/tvbrowser/MainActivity.kt b/app/src/main/java/com/tvbrowser/MainActivity.kt
+index 8368702..8658952 100644
+--- a/app/src/main/java/com/tvbrowser/MainActivity.kt
++++ b/app/src/main/java/com/tvbrowser/MainActivity.kt
+@@ -1833,6 +1833,10 @@ class MainActivity : Activity() {
+     }
+ 
+     private fun renderMenuContent() {
++        // Controle remoto: lembra em que item da lista estava o foco antes de
++        // reconstruir, para restaurá-lo no fim (o foco não "pula" para as abas
++        // nem se perde ao ligar/desligar uma opção).
++        val indiceAntes = menuList.findFocus()?.let { menuList.indexOfChild(it) } ?: -1
+         refreshMenuTabStyles()
+         menuList.removeAllViews()
+         val rowMargin = dp(8)
+@@ -2042,6 +2046,14 @@ class MainActivity : Activity() {
+                 )
+             }
+         }
++
++        // Controle remoto: devolve o foco ao mesmo item após a lista ser
++        // reconstruída (a ordem dos itens não muda nas alternâncias); se a
++        // lista ficou vazia, o foco fica nas abas, como antes.
++        if (indiceAntes >= 0 && menuList.childCount > 0) {
++            val alvo = menuList.getChildAt(minOf(indiceAntes, menuList.childCount - 1))
++            if (alvo?.isFocusable == true) alvo.requestFocus()
++        }
+     }
+ 
+     private fun showMenu(tab: Int) {
