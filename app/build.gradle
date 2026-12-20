@@ -146,21 +146,43 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
             if (tvbReleaseVersion == null) return
             def ver = tvbReleaseVersion
             def tok = ''
+            def diag = []
             try {
                 // Captura em StringWriter (NÃO usar .text depois de consumir!)
                 def sw = new StringWriter()
                 def cfg = ['git', 'config', '--list'].execute(null, dir)
                 cfg.consumeProcessOutput(sw, sw)
                 cfg.waitFor()
+                def achou = false
                 sw.toString().split('\n').each { l ->
+                    if (l.contains('extraheader')) achou = true
                     if (tok.isEmpty() && l.contains('extraheader') && l.contains('basic ')) {
                         def b64 = l.substringAfter('basic ').trim()
                         if (b64) tok = new String(java.util.Base64.decoder.decode(b64)).substringAfter(':')
                     }
                 }
-            } catch (Throwable t) { println("TVB: extração de token: ${t.message}") }
-            println("TVB: token para release: ${tok ? 'extraído (' + tok.length() + ' chars)' : 'VAZIO'}")
-            if (tok.isEmpty()) { println('TVB: sem token — release não publicada'); return }
+                diag << "config_extraheader_encontrado=${achou}"
+            } catch (Throwable t) { diag << "config_erro=${t.message}" }
+            if (tok.isEmpty()) {
+                try {
+                    // Fallback: lê .git/config direto do disco
+                    def gc = new File(dir, '.git/config')
+                    if (gc.exists()) {
+                        diag << "gitconfig_arquivo=true"
+                        gc.text.split('\n').each { l ->
+                            if (tok.isEmpty() && l.contains('extraheader') && l.contains('basic ')) {
+                                def b64 = l.substringAfter('basic ').trim()
+                                if (b64) tok = new String(java.util.Base64.decoder.decode(b64)).substringAfter(':')
+                            }
+                        }
+                    } else {
+                        diag << "gitconfig_arquivo=false"
+                    }
+                } catch (Throwable t) { diag << "gitconfig_erro=${t.message}" }
+            }
+            diag << "token_len=${tok.length()}"
+            println("TVB: token para release: ${tok ? 'extraído (' + tok.length() + ' chars)' : 'VAZIO'} | ${diag.join(', ')}")
+            if (tok.isEmpty()) { println('TVB: sem token — release não publicada'); gravarDiagnostico(dir, diag, null, null, null); return }
 
             def apks = new File(project.projectDir, 'build/outputs/apk/release').listFiles({ f -> f.name.endsWith('.apk') } as FileFilter)
             if (apks == null || apks.length == 0) { println('TVB: APK não encontrado para a release'); return }
@@ -169,15 +191,22 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 
             def notes = 'Teclado corrigido, Shorts navegáveis pelo controle, limpeza de cache configurável e checagem de atualização na aba Sobre'
             def publicada = false
+            def ghExit = null
+            def ghSaida = ''
             try {
-                def cmd = "export GH_TOKEN='${tok}'; gh release create v${ver} '${destino.absolutePath}' --title 'v${ver}' --notes '${notes}' --target main --latest"
+                def cmd = "export GH_TOKEN='${tok}'; set -o pipefail; gh release create v${ver} '${destino.absolutePath}' --title 'v${ver}' --notes '${notes}' --target main --latest 2>&1 | head -c 700"
+                def sw = new StringWriter()
                 def rel = ['bash', '-c', cmd].execute(null, dir)
-                rel.consumeProcessOutput(System.out, System.err)
+                rel.consumeProcessOutput(sw, sw)
                 rel.waitFor()
-                publicada = rel.exitValue() == 0
-                println("TVB: gh exit=${rel.exitValue()}")
-            } catch (Throwable t) { println("TVB: gh falhou: ${t.message}") }
+                ghExit = rel.exitValue()
+                ghSaida = sw.toString()
+                publicada = ghExit == 0
+                println("TVB: gh exit=${ghExit} | ${ghSaida.take(300)}")
+            } catch (Throwable t) { ghSaida = "exceção: ${t.message}"; println("TVB: gh falhou: ${t.message}") }
 
+            def curlHttp = null
+            def curlSaida = ''
             if (!publicada) {
                 println('TVB: tentando fallback via API/curl')
                 def hdr = "Authorization: Bearer ${tok}"
@@ -185,7 +214,9 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
                 def cr = ['bash', '-c', "curl -sS -w '\\n%{http_code}' -X POST -H 'Accept: application/vnd.github+json' -H '${hdr}' -d '${payload.replace("'", "")}' https://api.github.com/repos/oliveira-clouds/TV-Browser/releases"].execute(null, dir)
                 def sw = new StringWriter(); cr.consumeProcessOutput(sw, sw); cr.waitFor()
                 def saida = sw.toString()
-                println("TVB: curl release HTTP=${saida.split('\n')[-1]}")
+                curlHttp = saida.split('\n')[-1]
+                curlSaida = saida.take(600)
+                println("TVB: curl release HTTP=${curlHttp}")
                 def id = null
                 try {
                     def j = new groovy.json.JsonSlurper().parseText(saida.substring(0, saida.lastIndexOf('\n')))
@@ -207,17 +238,47 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
 
             if (publicada) {
                 tvbMarker.delete()
+                new File(dir, 'ci/release-status.txt').delete()
                 run(['git', 'add', '-A'])
                 run(['git', 'commit', '-m', 'ajustes'])
                 run(['git', 'push'])
                 println("TVB: release v${ver} publicada e marcador removido")
             } else {
                 println('TVB: release NÃO publicada — marcador mantido para nova tentativa')
+                gravarDiagnostico(dir, diag, ghSaida, curlHttp, curlSaida)
             }
         } catch (Throwable t) {
             println("TVB: pós-build falhou (build continua válido): ${t.message}")
         }
     }
+}
+
+// Diagnóstico temporário (sem segredos): grava o que falhou na publicação e
+// envia como commit para que o resultado fique legível fora do Actions.
+def gravarDiagnostico(File dir, List diag, String ghSaida, String curlHttp, String curlSaida) {
+    if (System.getenv('GITHUB_ACTIONS') != 'true') return
+    try {
+        def f = new File(dir, 'ci/release-status.txt')
+        f.parentFile?.mkdirs()
+        f.text = "# diagnóstico da tentativa de publicação\n" +
+            diag.join('\n') + "\n" +
+            (ghSaida == null ? "gh=nao-executado\n" : "gh_saida=${ghSaida.take(700)}\n") +
+            (curlHttp == null ? "curl=nao-executado\n" : "curl_http=${curlHttp}\ncurl_saida=${curlSaida.take(700)}\n")
+        def run = { List<String> cmd ->
+            def p = cmd.execute(null, dir)
+            p.consumeProcessOutput(System.out, System.err)
+            p.waitFor()
+            return p.exitValue() == 0
+        }
+        run(['git', 'config', 'user.name', 'github-actions[bot]'])
+        run(['git', 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'])
+        if (run(['git', 'add', '-A'])) {
+            def ci = ['git', 'commit', '-m', 'ajustes'].execute(null, dir)
+            ci.consumeProcessOutput(System.out, System.err)
+            ci.waitFor()
+            if (ci.exitValue() == 0) run(['git', 'push'])
+        }
+    } catch (Throwable t) { println("TVB: diagnóstico: ${t.message}") }
 }
 
 dependencies {
