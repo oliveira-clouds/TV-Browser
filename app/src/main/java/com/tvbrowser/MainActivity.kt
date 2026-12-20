@@ -65,7 +65,9 @@ private val VIDEO_EXT = Regex("\\.(mp4|m3u8|webm|mkv|mpd|avi|mov|ts|m4v)([?#].*)
 private val STREAM_EXT = Regex("\\.(m3u8|mpd|mp4|mkv|webm)([?#].*)?$", RegexOption.IGNORE_CASE)
 private val SEGMENT_OR_STATIC = Regex("\\.(ts|m4s|aac|vtt|srt|js|mjs|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|json|xml|html?)([?#].*)?$", RegexOption.IGNORE_CASE)
 private val CANDIDATE_HINT = Regex("(m3u8|mpd|hls|dash|manifest|master|playlist|stream|live|vod|chunklist)", RegexOption.IGNORE_CASE)
-private val KNOWN_AD_HOST_OR_PATH = Regex("(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google|popads\\.net|popcash\\.net|propellerads|exoclick|juicyads|trafficjunky|adsterra|monetag|taboola\\.com|outbrain\\.com|/pagead/|/api/stats/ads|/get_midroll_info|adformat=)", RegexOption.IGNORE_CASE)
+private val KNOWN_AD_HOST_OR_PATH = Regex("(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google|popads\\.net|popcash\\.net|propellerads|exoclick|juicyads|trafficjunky|adsterra|monetag|taboola\\.com|outbrain\\.com|/pagead/|/api/stats/ads|/get_midroll_info|/ptracking|/player_204|adformat=)", RegexOption.IGNORE_CASE)
+private val YT_HOST_RE = Regex("(^|\\.)(youtube\\.com|youtube-nocookie\\.com|youtu\\.be)$", RegexOption.IGNORE_CASE)
+private val DOCTYPE_RE = Regex("<!doctype[^>]*>", RegexOption.IGNORE_CASE)
 private val EMPTY_BYTES = ByteArray(0)
 private const val HOME_URL = "file:///android_asset/home.html"
 private const val DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -428,6 +430,14 @@ class MainActivity : Activity() {
     private var defaultUserAgent = ""
     private var userAgent = ""
 
+    // Bloqueio estilo Brave no WebView antigo (TV): sem DOCUMENT_START_SCRIPT
+    // (WebView < 107), o script de anuncios e embutido no HTML principal
+    // devolvido pelo shouldInterceptRequest — roda ANTES de qualquer script
+    // da pagina em qualquer versao de WebView. docStartScriptSupported evita
+    // duplicar a injecao onde a API moderna (celular) ja cobre.
+    @Volatile private var docStartScriptSupported = true
+    @Volatile private var ytDocStartCache = ""
+
     private val probedUrls = ConcurrentHashMap.newKeySet<String>()
     private val probeExecutor = Executors.newFixedThreadPool(2)
     private val suggestCache = object : LinkedHashMap<String, List<String>>(64, 0.75f, true) {
@@ -674,23 +684,29 @@ class MainActivity : Activity() {
 
         // Estrategia Brave: injeta o script de anuncios do YouTube no document
         // start (antes dos scripts da pagina) quando o WebView suporta (107+).
-        // Em WebViews antigos o mesmo script roda via applyCosmetics no
-        // onPageStarted, com rede de seguranca interna (poda periodica).
-        runCatching {
-            if (androidx.webkit.WebViewFeature.isFeatureSupported(
-                    androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
-                )
-            ) {
-                val ytJs = Adblock.ytDocStartJs(this)
-                if (ytJs.isNotBlank()) {
-                    androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-                        wv,
-                        ytJs,
-                        setOf("https://youtube.com", "https://*.youtube.com")
+        // Em WebViews antigos (TV) o mesmo script e embutido na resposta do
+        // HTML principal pelo shouldInterceptRequest — veja ytRewriteMainframe.
+        docStartScriptSupported = runCatching {
+            androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
+            )
+        }.getOrDefault(false)
+        ytDocStartCache = runCatching { Adblock.ytDocStartJs(this) }.getOrDefault("")
+        if (docStartScriptSupported && ytDocStartCache.isNotBlank()) {
+            runCatching {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                    wv,
+                    ytDocStartCache,
+                    setOf(
+                        "https://youtube.com", "https://*.youtube.com",
+                        "https://youtu.be", "https://*.youtu.be"
                     )
-                }
+                )
             }
         }
+        // Inicializa o CookieManager na UI thread: o ytRewriteMainframe roda na
+        // thread do shouldInterceptRequest e precisa dele ja instanciado.
+        runCatching { CookieManager.getInstance().setAcceptCookie(true) }
 
         // Downloads: delega ao gerenciador do sistema (sem permissões extras) —
         // notificação de progresso e arquivo salvo na pasta Download.
@@ -720,6 +736,14 @@ class MainActivity : Activity() {
                 if (r.isForMainFrame) {
                     currentUrl = u
                     resetPageStreams()
+                    // WebView antigo (TV): intercepta o HTML principal e devolve
+                    // o documento com o script de anuncios embutido no topo —
+                    // o bloqueio passa a valer desde o primeiro script da pagina,
+                    // igual ao celular. Falha (rede, charset, etc.) = carrega normal.
+                    if (adblockEnabled && !docStartScriptSupported && r.method.equals("GET", true)) {
+                        val rewritten = runCatching { ytRewriteMainframe(u, r) }.getOrNull()
+                        if (rewritten != null) return rewritten
+                    }
                     return null
                 }
                 val referer = r.requestHeaders?.get("Referer") ?: currentUrl.ifEmpty { u }
@@ -2157,6 +2181,13 @@ class MainActivity : Activity() {
     }
 
     private fun applyCosmetics(url: String) {
+        // Rede de seguranca: se a injecao document-start (API 107+ no celular ou
+        // reescrita do HTML principal na TV) nao rodou para esta carga, instala
+        // o script de anuncios tardiamente. E idempotente (guarda __tvbYtAds):
+        // no caminho normal nao faz nada; no caminho de excecao garante o laco
+        // que silencia, clica em pular e salta o ad-showing.
+        val ytJs = if (adblockEnabled && isYtHost(url)) ytDocStartCache else ""
+        if (ytJs.isNotBlank()) runCatching { wv.evaluateJavascript(ytJs, null) }
         val css = Adblock.cosmetic(url)
         wv.evaluateJavascript(
             "__tvb=function(d){if(d.js){try{new Function(d.js)()}catch(e){}}" +
@@ -2167,6 +2198,71 @@ class MainActivity : Activity() {
                 "s.textContent=a.map(function(x){return x+'{display:none!important}'}).join('');" +
                 "(document.head||document.documentElement).appendChild(s)}};" +
                 "__tvb($css)", null)
+    }
+
+    private fun isYtHost(u: String): Boolean {
+        val h = runCatching { Uri.parse(u).host?.lowercase(Locale.US) ?: "" }.getOrDefault("")
+        return YT_HOST_RE.containsMatchIn(h)
+    }
+
+    /** Insere o script logo apos o <!doctype> (antes do <html>): rodar antes
+     *  dele entraria em quirks mode e mudaria o layout da pagina. */
+    private fun injectDocStart(html: String, tag: String): String {
+        val m = DOCTYPE_RE.find(html) ?: return tag + html
+        val i = m.range.last + 1
+        return html.substring(0, i) + tag + html.substring(i)
+    }
+
+    /**
+     * Bloqueio estilo Brave para WebViews sem DOCUMENT_START_SCRIPT (TV):
+     * busca o HTML principal do YouTube e devolve o mesmo documento com o
+     * script de anuncios embutido no inicio. O WebView executa esse script
+     * ANTES de qualquer script da pagina — a poda de adPlacements/adSlots no
+     * player response acontece antes do player ler os dados, logo o anuncio
+     * nunca e agendado (mesmo resultado do celular com WebView 107+).
+     */
+    private fun ytRewriteMainframe(u: String, r: WebResourceRequest): WebResourceResponse? {
+        if (!isYtHost(u)) return null
+        val js = ytDocStartCache
+        if (js.isBlank()) return null
+        val c = URL(u).openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 10000
+            c.readTimeout = 15000
+            c.instanceFollowRedirects = true
+            c.setRequestProperty("User-Agent", userAgent)
+            r.requestHeaders?.forEach { (k, v) ->
+                if (k.equals("Accept", true) || k.equals("Accept-Language", true)) {
+                    runCatching { c.setRequestProperty(k, v) }
+                }
+            }
+            val cookie = CookieManager.getInstance().getCookie(u)
+            if (!cookie.isNullOrBlank()) c.setRequestProperty("Cookie", cookie)
+            c.connect()
+            if (c.responseCode !in 200..299) return null
+            val ctype = (c.contentType ?: "").lowercase(Locale.US)
+            if (!ctype.startsWith("text/html") && !ctype.startsWith("application/xhtml")) return null
+            val charsetName = Regex("charset=([\\w-]+)").find(ctype)?.groupValues?.get(1)
+                ?.lowercase(Locale.US) ?: "utf-8"
+            // Repõe os Set-Cookie da resposta no CookieManager — mantem login,
+            // consentimento e preferencias do YouTube funcionando na TV.
+            c.headerFields?.forEach { (k, vs) ->
+                if (k != null && k.equals("Set-Cookie", true) && !vs.isNullOrEmpty()) {
+                    vs.forEach { sc ->
+                        runCatching { CookieManager.getInstance().setCookie(c.url.toString(), sc) }
+                    }
+                }
+            }
+            val html = c.inputStream.bufferedReader(charset(charsetName)).use { it.readText() }
+            val injected = injectDocStart(html, "<script>" + js + "</script>")
+            return WebResourceResponse(
+                "text/html",
+                charsetName,
+                ByteArrayInputStream(injected.toByteArray(charset(charsetName)))
+            )
+        } finally {
+            runCatching { c.disconnect() }
+        }
     }
 
     private fun probeGeneric(url: String) {
