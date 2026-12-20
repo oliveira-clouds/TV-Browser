@@ -9,24 +9,42 @@ def ciVersionName = System.getenv('VERSION_NAME')?.trim()
 
 // ---------------------------------------------------------------------------
 // Entrega de ajustes: patches em ci/*.patch são aplicados no início da
-// configuração (antes de qualquer compilação). Se aplicados, o APK sai com
-// a versão fixada abaixo e, ao fim do build no CI, as mudanças viram um
-// commit "ajustes" e uma release pública (o botão "Verificar Atualização"
-// do app encontra releases normais, não prereleases). Sem patch, tudo
-// permanece dormente e o comportamento é o de sempre.
+// configuração (antes de qualquer compilação). Se aplicados, o APK sai com a
+// versão estável atual (abaixo) e, ao fim do build no CI, o código ajustado
+// vira um commit com a mensagem de ci/mensagem.txt — SEM publicar release.
+// O APK do build fica guardado como artifact do run, para testes.
+//
+// Release é sempre sob demanda: o arquivo .tvb-release (raiz) tem, na 1ª
+// linha, a versão a publicar (ex.: 0.6.4) e, opcionalmente, "pre" na 2ª
+// linha para sair como pré-release (o "Verificar Atualização" do app só
+// enxerga releases estáveis). As notas vêm de ci/notas.txt (1 linha, sem
+// aspas). Sem patch e sem marcador, tudo permanece dormente.
 // ---------------------------------------------------------------------------
 def tvbPatchDir = rootProject.file('ci')
 def tvbPatchApplied = false
-def tvbVersionOverride = '0.6.3'
+def tvbVersionOverride = '0.6.3'   // versão estável atual: base dos builds de teste
 
-// Publicação de release pendente: o arquivo .tvb-release (raiz) contém a
-// versão a publicar (ex.: 0.6.1). O build sai com essa versão e, se o CI
-// conseguir criar a release, o marcador é removido com um commit final.
+// Mensagem do commit que grava o patch aplicado (ci/mensagem.txt, 1 linha)
+def tvbMsgFile = new File(tvbPatchDir, 'mensagem.txt')
+def tvbMensagem = (tvbMsgFile.exists() && !tvbMsgFile.text.trim().isEmpty()) ? tvbMsgFile.text.trim() : 'ajustes'
+
+// Notas da release (ci/notas.txt, 1 linha, sem aspas)
+def tvbNotasFile = new File(tvbPatchDir, 'notas.txt')
+def tvbNotas = (tvbNotasFile.exists() && !tvbNotasFile.text.trim().isEmpty()) ? tvbNotasFile.text.trim() : 'Correções e melhorias'
+
+// Publicação de release sob demanda: .tvb-release na raiz — 1ª linha é a
+// versão a publicar (ex.: 0.6.4); 2ª linha opcional "pre" publica como
+// pré-release. Se o CI conseguir criar a release, marcador e notas são
+// removidos com um commit final.
 def tvbMarker = rootProject.file('.tvb-release')
 def tvbReleaseVersion = null
+def tvbPreRelease = false
 if (tvbMarker.exists()) {
-    def v = tvbMarker.text.trim()
-    if (v.matches('\\d+\\.\\d+(\\.\\d+)?')) tvbReleaseVersion = v
+    def linhas = tvbMarker.text.trim().readLines()*.trim().findAll { it }
+    if (linhas && linhas[0].matches('\\d+\\.\\d+(\\.\\d+)?')) {
+        tvbReleaseVersion = linhas[0]
+        if (linhas.size() > 1) tvbPreRelease = linhas[1].toLowerCase() in ['pre', 'prerelease', 'pré', 'pré-release', 'teste', 'test']
+    }
 }
 
 if (tvbPatchDir.isDirectory() && tvbPatchDir.listFiles({ f -> f.name.endsWith('.patch') } as FileFilter)?.any()) {
@@ -112,9 +130,10 @@ android {
 }
 
 // Ao fim de um build de release bem-sucedido no CI: (1) se patches foram
-// aplicados, grava o código ajustado como commit "ajustes"; (2) se há
-// marcador .tvb-release, publica a release (não-prerelease, para a checagem
-// de atualização do próprio app achá-la) e remove o marcador.
+// aplicados, grava o código ajustado num commit com a mensagem de
+// ci/mensagem.txt — sem publicar nada; (2) só com o marcador .tvb-release
+// uma release é criada (estável ou pré-release, conforme o marcador) e ele
+// é removido com um commit "versão X".
 tasks.matching { it.name == 'assembleRelease' }.configureEach {
     doLast {
         if (System.getenv('GITHUB_ACTIONS') != 'true') return
@@ -126,13 +145,15 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
             return p.exitValue() == 0
         }
         try {
-            // (1) Commit das mudanças entregues por patch
+            // (1) Commit das mudanças entregues por patch (sem release:
+            // publicar exige o marcador .tvb-release — passo 2 abaixo)
             if (tvbPatchApplied) {
                 tvbPatchDir.listFiles({ f -> f.name.endsWith('.patch') } as FileFilter)?.each { f -> f.delete() }
+                tvbMsgFile.delete()
                 run(['git', 'config', 'user.name', 'github-actions[bot]'])
                 run(['git', 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'])
                 run(['git', 'add', '-A'])
-                def ci = ['git', 'commit', '-m', 'ajustes'].execute(null, dir)
+                def ci = ['git', 'commit', '-m', tvbMensagem].execute(null, dir)
                 ci.consumeProcessOutput(System.out, System.err)
                 ci.waitFor()
                 if (ci.exitValue() != 0) {
@@ -142,7 +163,7 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
                 }
             }
 
-            // (2) Publicação de release pendente
+            // (2) Publicação de release, apenas com marcador .tvb-release
             if (tvbReleaseVersion == null) return
             def ver = tvbReleaseVersion
             // Extrai o token de uma linha extraheader "AUTHORIZATION: basic <b64>"
@@ -203,7 +224,7 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
                     run(['git', 'config', 'user.name', 'github-actions[bot]'])
                     run(['git', 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'])
                     run(['git', 'add', '-A'])
-                    def c = ['git', 'commit', '-m', 'ajustes'].execute(null, dir)
+                    def c = ['git', 'commit', '-m', 'ajustes: diagnóstico da publicação'].execute(null, dir)
                     c.consumeProcessOutput(System.out, System.err)
                     c.waitFor()
                     if (c.exitValue() == 0) {
@@ -223,12 +244,13 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
             destino.parentFile.mkdirs()
             java.nio.file.Files.copy(apks[0].toPath(), destino.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
 
-            def notes = 'Ajustes de foco nos menus: o controle remoto mantém o foco no mesmo item ao ligar/desligar opções'
+            def notes = tvbNotas
+            def flags = tvbPreRelease ? '--prerelease' : '--latest'
             def publicada = false
             def ghExit = null
             def ghSaida = ''
             try {
-                def cmd = "export GH_TOKEN='${tok}'; set -o pipefail; gh release create v${ver} '${destino.absolutePath}' --title 'v${ver}' --notes '${notes}' --target main --latest 2>&1 | head -c 700"
+                def cmd = "export GH_TOKEN='${tok}'; set -o pipefail; gh release create v${ver} '${destino.absolutePath}' --title 'v${ver}' --notes '${notes}' --target main ${flags} 2>&1 | head -c 700"
                 def sw = new StringWriter()
                 def rel = ['bash', '-c', cmd].execute(null, dir)
                 rel.consumeProcessOutput(sw, sw)
@@ -244,7 +266,7 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
             if (!publicada) {
                 println('TVB: tentando fallback via API/curl')
                 def hdr = "Authorization: Bearer ${tok}"
-                def payload = "{'tag_name':'v${ver}','target_commitish':'main','name':'v${ver}','body':'${notes}','draft':false,'prerelease':false}".replace("'", '"')
+                def payload = "{'tag_name':'v${ver}','target_commitish':'main','name':'v${ver}','body':'${notes}','draft':false,'prerelease':${tvbPreRelease}}".replace("'", '"')
                 def cr = ['bash', '-c', "curl -sS -w '\\n%{http_code}' -X POST -H 'Accept: application/vnd.github+json' -H '${hdr}' -d '${payload.replace("'", "")}' https://api.github.com/repos/oliveira-clouds/TV-Browser/releases"].execute(null, dir)
                 def sw = new StringWriter(); cr.consumeProcessOutput(sw, sw); cr.waitFor()
                 def saida = sw.toString()
@@ -273,13 +295,14 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
             if (publicada) {
                 diag << 'fase=sucesso'
                 tvbMarker.delete()
+                tvbNotasFile.delete()
                 new File(dir, 'ci/release-status.txt').delete()
                 run(['git', 'config', 'user.name', 'github-actions[bot]'])
                 run(['git', 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'])
                 run(['git', 'add', '-A'])
-                run(['git', 'commit', '-m', 'ajustes'])
+                run(['git', 'commit', '-m', 'versão ' + ver])
                 run(['git', 'push'])
-                println("TVB: release v${ver} publicada e marcador removido")
+                println("TVB: release v${ver} publicada (${tvbPreRelease ? 'pré-release' : 'estável'}) e marcador removido")
             } else {
                 diag << 'fase=falha'
                 diag << "gh_saida=${ghSaida.take(700)}"
