@@ -145,6 +145,18 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
             // (2) Publicação de release pendente
             if (tvbReleaseVersion == null) return
             def ver = tvbReleaseVersion
+            // Extrai o token de uma linha extraheader "AUTHORIZATION: basic <b64>"
+            // (b64 decodifica para "x-access-token:<token>"). Usa indexOf/substring:
+            // substringAfter NÃO existe em String (é da Apache Commons).
+            def extrairToken = { String linha ->
+                def i = linha.indexOf('basic ')
+                if (i < 0) return ''
+                def b64 = linha.substring(i + 6).trim()
+                if (b64.isEmpty()) return ''
+                def dec = new String(java.util.Base64.decoder.decode(b64))
+                def j = dec.indexOf(':')
+                return j >= 0 ? dec.substring(j + 1) : dec
+            }
             def tok = ''
             def diag = []
             try {
@@ -155,10 +167,9 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
                 cfg.waitFor()
                 def achou = false
                 sw.toString().split('\n').each { l ->
-                    if (l.contains('extraheader')) achou = true
-                    if (tok.isEmpty() && l.contains('extraheader') && l.contains('basic ')) {
-                        def b64 = l.substringAfter('basic ').trim()
-                        if (b64) tok = new String(java.util.Base64.decoder.decode(b64)).substringAfter(':')
+                    if (l.contains('extraheader')) {
+                        achou = true
+                        if (tok.isEmpty()) tok = extrairToken(l)
                     }
                 }
                 diag << "config_extraheader_encontrado=${achou}"
@@ -170,10 +181,7 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
                     if (gc.exists()) {
                         diag << "gitconfig_arquivo=true"
                         gc.text.split('\n').each { l ->
-                            if (tok.isEmpty() && l.contains('extraheader') && l.contains('basic ')) {
-                                def b64 = l.substringAfter('basic ').trim()
-                                if (b64) tok = new String(java.util.Base64.decoder.decode(b64)).substringAfter(':')
-                            }
+                            if (l.contains('extraheader') && tok.isEmpty()) tok = extrairToken(l)
                         }
                     } else {
                         diag << "gitconfig_arquivo=false"
