@@ -1833,6 +1833,10 @@ class MainActivity : Activity() {
     }
 
     private fun renderMenuContent() {
+        // Controle remoto: lembra em que item da lista estava o foco antes de
+        // reconstruir, para restaurá-lo no fim (o foco não "pula" para as abas
+        // nem se perde ao ligar/desligar uma opção).
+        val indiceAntes = menuList.findFocus()?.let { menuList.indexOfChild(it) } ?: -1
         refreshMenuTabStyles()
         menuList.removeAllViews()
         val rowMargin = dp(8)
@@ -2041,6 +2045,14 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = rowMargin }
                 )
             }
+        }
+
+        // Controle remoto: devolve o foco ao mesmo item após a lista ser
+        // reconstruída (a ordem dos itens não muda nas alternâncias); se a
+        // lista ficou vazia, o foco fica nas abas, como antes.
+        if (indiceAntes >= 0 && menuList.childCount > 0) {
+            val alvo = menuList.getChildAt(minOf(indiceAntes, menuList.childCount - 1))
+            if (alvo?.isFocusable == true) alvo.requestFocus()
         }
     }
 

@@ -17,7 +17,7 @@ def ciVersionName = System.getenv('VERSION_NAME')?.trim()
 // ---------------------------------------------------------------------------
 def tvbPatchDir = rootProject.file('ci')
 def tvbPatchApplied = false
-def tvbVersionOverride = '0.6.1'
+def tvbVersionOverride = '0.6.3'
 
 // Publicação de release pendente: o arquivo .tvb-release (raiz) contém a
 // versão a publicar (ex.: 0.6.1). O build sai com essa versão e, se o CI
@@ -223,7 +223,7 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
             destino.parentFile.mkdirs()
             java.nio.file.Files.copy(apks[0].toPath(), destino.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
 
-            def notes = 'Teclado corrigido, Shorts navegáveis pelo controle, limpeza de cache configurável e checagem de atualização na aba Sobre'
+            def notes = 'Ajustes de foco nos menus: o controle remoto mantém o foco no mesmo item ao ligar/desligar opções'
             def publicada = false
             def ghExit = null
             def ghSaida = ''
@@ -274,6 +274,8 @@ tasks.matching { it.name == 'assembleRelease' }.configureEach {
                 diag << 'fase=sucesso'
                 tvbMarker.delete()
                 new File(dir, 'ci/release-status.txt').delete()
+                run(['git', 'config', 'user.name', 'github-actions[bot]'])
+                run(['git', 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'])
                 run(['git', 'add', '-A'])
                 run(['git', 'commit', '-m', 'ajustes'])
                 run(['git', 'push'])
