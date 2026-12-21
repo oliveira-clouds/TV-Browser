@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Abertura sem "flash" branco: a janela já nasce na cor de fundo do
+         navegador (a mesma da página inicial). O tema antigo usava o
+         windowBackground claro do sistema, que aparecia antes do 1º frame
+         e fazia a abertura parecer lenta. -->
+    <style name="Theme.TVBrowser" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/splash_bg</item>
+    </style>
+</resources>

@@ -12,7 +12,7 @@
         android:label="TV Browser"
         android:icon="@drawable/ic_launcher"
         android:banner="@drawable/ic_banner"
-        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:theme="@style/Theme.TVBrowser"
         android:usesCleartextTraffic="true"
         android:allowBackup="false"
         android:hardwareAccelerated="true">

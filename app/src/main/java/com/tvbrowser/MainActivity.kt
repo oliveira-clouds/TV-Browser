@@ -410,6 +410,7 @@ class MainActivity : Activity() {
     private var isTvHardware = false
     private var lastInteractionWasDpad = false
     private var kbTargetWeb = false
+    private var reportedDrawn = false
 
     @Volatile private var currentUrl = ""
     @Volatile private var currentIconData = ""
@@ -690,22 +691,17 @@ class MainActivity : Activity() {
                 androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
             )
         }.getOrDefault(false)
-        ytDocStartCache = runCatching { Adblock.ytDocStartJs(this) }.getOrDefault("")
-        if (docStartScriptSupported && ytDocStartCache.isNotBlank()) {
-            runCatching {
-                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-                    wv,
-                    ytDocStartCache,
-                    setOf(
-                        "https://youtube.com", "https://*.youtube.com",
-                        "https://youtu.be", "https://*.youtu.be"
-                    )
-                )
-            }
-        }
-        // Inicializa o CookieManager na UI thread: o ytRewriteMainframe roda na
-        // thread do shouldInterceptRequest e precisa dele ja instanciado.
-        runCatching { CookieManager.getInstance().setAcceptCookie(true) }
+        // Desempenho de abertura: o trecho que estava aqui carregava a
+        // biblioteca nativa do motor de bloqueio (loadLibrary — caro em TV
+        // fraca) e lia o scriptlet na main thread, ANTES do 1º frame. Agora
+        // tudo isso roda em background (prefetchAdEngine) e o registro
+        // document-start volta para a UI thread quando pronto — qualquer
+        // navegação real acontece muito depois disso.
+        prefetchAdEngine()
+        // CookieManager segue na UI thread (exigência do WebView), só que
+        // depois do onCreate: o ytRewriteMainframe só o usa ao abrir o
+        // YouTube, segundos depois — fora do caminho crítico de abertura.
+        handler.post { runCatching { CookieManager.getInstance().setAcceptCookie(true) } }
 
         // Downloads: delega ao gerenciador do sistema (sem permissões extras) —
         // notificação de progresso e arquivo salvo na pasta Download.
@@ -795,6 +791,12 @@ class MainActivity : Activity() {
                 currentTitle = v.title ?: ""
                 updateTopBar()
                 loadProgress.visibility = View.GONE
+                // Sinaliza ao sistema o fim da inicialização real (métricas de
+                // lançamento do Android) — só a 1ª chamada tem efeito.
+                if (!reportedDrawn) {
+                    reportedDrawn = true
+                    runCatching { reportFullyDrawn() }
+                }
                 if (url.startsWith("http", true)) {
                     if (!anonymousMode && !isAdNavigation(url)) {
                         HistoryStore.add(this@MainActivity, currentTitle, url)
@@ -895,7 +897,7 @@ class MainActivity : Activity() {
         cursor.topBar = topBar
         cursor.onTopEdge = null
         cursor.onBeforeWebClick = {
-            if (tvKeyboard.visibility == View.VISIBLE) hideTvKeyboard()
+            if (::tvKeyboard.isInitialized && tvKeyboard.visibility == View.VISIBLE) hideTvKeyboard()
             if (barDpadActive || input.hasFocus() || topBar.hasFocus()) {
                 leaveTopBarFocus()
             }
@@ -906,27 +908,17 @@ class MainActivity : Activity() {
             }
         }
 
-        tvKeyboard = buildTvKeyboard()
-        tvKeyboard.visibility = View.GONE
-
-        menuPanel = buildMenuPanel()
-        menuPanel.visibility = View.GONE
-
         root.addView(browserColumn, FrameLayout.LayoutParams(-1, -1))
-
         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
-
-        val kbWidth = dp(436).coerceAtMost((resources.displayMetrics.widthPixels * 0.64f).toInt())
-        root.addView(tvKeyboard, FrameLayout.LayoutParams(kbWidth, -2).apply {
-            gravity = Gravity.BOTTOM or Gravity.END
-            setMargins(dp(12), dp(12), dp(18), dp(18))
-        })
-        root.addView(menuPanel, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
+
+        // Desempenho de abertura: teclado e menu (~60 views) saem do caminho
+        // crítico — são construídos logo após o 1º frame (root.post) ou na
+        // 1ª utilização (ensureUiPanels), o que acontecer primeiro.
+        root.post { ensureUiPanels() }
 
         wv.requestFocus()
         wv.loadUrl(HOME_URL)
-        Adblock.start(this)
         handleWebSearchIntent(intent)
     }
 
@@ -942,6 +934,54 @@ class MainActivity : Activity() {
         return uiTv ||
             pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
             !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    }
+
+    /**
+     * Desempenho de abertura: tira o motor de bloqueio da main thread. O
+     * primeiro acesso ao objeto Adblock carrega a biblioteca nativa
+     * (loadLibrary, caro em TVs fracas) — antes isso era pago antes do 1º
+     * frame. Aqui: scriptlet + registro document-start em background (o
+     * registro volta para a UI thread quando pronto) e o motor/listas
+     * também sobem em 2º plano (Adblock.start).
+     */
+    private fun prefetchAdEngine() {
+        Thread {
+            val js = runCatching { Adblock.ytDocStartJs(this) }.getOrDefault("")
+            ytDocStartCache = js
+            if (docStartScriptSupported && js.isNotBlank()) {
+                handler.post {
+                    runCatching {
+                        androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                            wv,
+                            js,
+                            setOf(
+                                "https://youtube.com", "https://*.youtube.com",
+                                "https://youtu.be", "https://*.youtu.be"
+                            )
+                        )
+                    }
+                }
+            }
+            Adblock.start(this)
+        }.start()
+    }
+
+    /** Constrói teclado e menu na 1ª utilização (ou após o 1º frame, via
+     *  root.post no onCreate): tira a construção das ~60 views do caminho
+     *  crítico de inicialização. Idempotente; sempre na UI thread. */
+    private fun ensureUiPanels() {
+        if (!::tvKeyboard.isInitialized) {
+            tvKeyboard = buildTvKeyboard().apply { visibility = View.GONE }
+            val kbWidth = dp(436).coerceAtMost((resources.displayMetrics.widthPixels * 0.64f).toInt())
+            root.addView(tvKeyboard, FrameLayout.LayoutParams(kbWidth, -2).apply {
+                gravity = Gravity.BOTTOM or Gravity.END
+                setMargins(dp(12), dp(12), dp(18), dp(18))
+            })
+        }
+        if (!::menuPanel.isInitialized) {
+            menuPanel = buildMenuPanel().apply { visibility = View.GONE }
+            root.addView(menuPanel, FrameLayout.LayoutParams(-1, -1))
+        }
     }
 
     private fun shouldUseTvKeyboard(): Boolean = isTvHardware || lastInteractionWasDpad
@@ -1021,6 +1061,7 @@ class MainActivity : Activity() {
     }
 
     private fun showTvKeyboard(forWeb: Boolean, initialQuery: String = "") {
+        ensureUiPanels()
         cursor.stopAll()
         kbTargetWeb = forWeb
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
@@ -1152,7 +1193,7 @@ class MainActivity : Activity() {
     }
 
     private fun checkAndOpenTvKeyboardForWeb() {
-        if (!shouldUseTvKeyboard() || video != null || pseudoVideo || menuPanel.visibility == View.VISIBLE) return
+        if (!shouldUseTvKeyboard() || video != null || pseudoVideo || (::menuPanel.isInitialized && menuPanel.visibility == View.VISIBLE)) return
         wv.evaluateJavascript(
             "(function(){var a=document.activeElement;if(!a)return '';" +
                 "var t=(a.tagName||'').toUpperCase();" +
@@ -1198,7 +1239,7 @@ class MainActivity : Activity() {
             val v = res?.let {
                 try { org.json.JSONTokener(it).nextValue() as? String } catch (_: Throwable) { null }
             }
-            if (v != null && tvKeyboard.visibility == View.VISIBLE && kbTargetWeb) {
+            if (v != null && ::tvKeyboard.isInitialized && tvKeyboard.visibility == View.VISIBLE && kbTargetWeb) {
                 requestAutocomplete(v)
             }
         }
@@ -1220,7 +1261,7 @@ class MainActivity : Activity() {
             val v = res?.let {
                 try { org.json.JSONTokener(it).nextValue() as? String } catch (_: Throwable) { null }
             }
-            if (v != null && tvKeyboard.visibility == View.VISIBLE && kbTargetWeb) {
+            if (v != null && ::tvKeyboard.isInitialized && tvKeyboard.visibility == View.VISIBLE && kbTargetWeb) {
                 requestAutocomplete(v)
             }
         }
@@ -1603,7 +1644,7 @@ class MainActivity : Activity() {
         hideTvKeyboard()
         leaveTopBarFocus()
         topBar.visibility = View.GONE
-        menuPanel.visibility = View.GONE
+        if (::menuPanel.isInitialized) menuPanel.visibility = View.GONE
         cursor.targetView = target
         cursor.precisionMode = true
         cursor.visibility = View.VISIBLE
@@ -2110,6 +2151,7 @@ class MainActivity : Activity() {
     }
 
     private fun showMenu(tab: Int) {
+        ensureUiPanels()
         cursor.stopAll()
         hideTvKeyboard()
         leaveTopBarFocus()
@@ -2125,7 +2167,7 @@ class MainActivity : Activity() {
     }
 
     private fun hideMenu() {
-        menuPanel.visibility = View.GONE
+        if (::menuPanel.isInitialized) menuPanel.visibility = View.GONE
         updateTopBar()
         wv.requestFocus()
         // Página inicial (file:): re-renderiza para refletir o que mudou no
@@ -2152,7 +2194,7 @@ class MainActivity : Activity() {
         }
 
         topBar.visibility = View.VISIBLE
-        if (!barDpadActive && !input.hasFocus() && tvKeyboard.visibility != View.VISIBLE) {
+        if (!barDpadActive && !input.hasFocus() && (!::tvKeyboard.isInitialized || tvKeyboard.visibility != View.VISIBLE)) {
             wv.requestFocus()
         }
 
@@ -2414,7 +2456,7 @@ class MainActivity : Activity() {
                 lastInteractionWasDpad = false
                 updateImeSuppression()
             }
-            if (tvKeyboard.visibility == View.VISIBLE) {
+            if (::tvKeyboard.isInitialized && tvKeyboard.visibility == View.VISIBLE) {
                 val loc = IntArray(2)
                 tvKeyboard.getLocationOnScreen(loc)
                 val inKb = ev.rawX >= loc[0] && ev.rawX <= loc[0] + tvKeyboard.width &&
@@ -2442,7 +2484,7 @@ class MainActivity : Activity() {
             updateImeSuppression()
         }
 
-        if (menuPanel.visibility == View.VISIBLE) {
+        if (::menuPanel.isInitialized && menuPanel.visibility == View.VISIBLE) {
             if (down && (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_MENU)) {
                 hideMenu()
                 return true
@@ -2474,7 +2516,7 @@ class MainActivity : Activity() {
             return super.dispatchKeyEvent(event)
         }
 
-        if (tvKeyboard.visibility == View.VISIBLE) {
+        if (::tvKeyboard.isInitialized && tvKeyboard.visibility == View.VISIBLE) {
             if (down) {
                 when (code) {
                     KeyEvent.KEYCODE_BACK -> {

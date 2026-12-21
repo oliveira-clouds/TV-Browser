@@ -46,16 +46,27 @@ class App : Application() {
         runCatching {
             val prefs = getSharedPreferences("tvb_prefs", MODE_PRIVATE)
             if (!prefs.getBoolean("clear_cache_on_exit", true)) return
-            cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-            val profile = File(applicationInfo.dataDir, "app_webview/Default")
-            val raiz = File(applicationInfo.dataDir, "app_webview")
-            listOf(
-                "Cache", "Code Cache", "GPUCache", "Media Cache",
-                "DawnCache", "DawnWebGPUCache", "GraphiteDawnCache"
-            ).forEach { nome ->
-                File(profile, nome).deleteRecursively()
-                File(raiz, nome).deleteRecursively()
-            }
+            // Desempenho (saída e reabertura): eram milhares de arquivos de
+            // cache apagados na main thread durante o encerramento — travava
+            // o launcher e a reabertura imediata do app. Agora em 2º plano.
+            Thread {
+                runCatching {
+                    cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                    val profile = File(applicationInfo.dataDir, "app_webview/Default")
+                    val raiz = File(applicationInfo.dataDir, "app_webview")
+                    // "Code Cache" (JS já compilado) fica de fora do apagão
+                    // automático: é pequeno e é o que faz as páginas — o
+                    // YouTube incluso — abrirem rápido na próxima abertura.
+                    // A limpeza manual pelo menu continua removendo tudo.
+                    listOf(
+                        "Cache", "GPUCache", "Media Cache",
+                        "DawnCache", "DawnWebGPUCache", "GraphiteDawnCache"
+                    ).forEach { nome ->
+                        File(profile, nome).deleteRecursively()
+                        File(raiz, nome).deleteRecursively()
+                    }
+                }
+            }.start()
         }
     }
 }

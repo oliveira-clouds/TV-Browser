@@ -493,12 +493,29 @@ function tvbNobab() {
         }
     } catch (e) {}
 
-    var PRUNE = ['adPlacements', 'adSlots', 'playerAds', 'adSafetyReason', 'adBreaks'];
+    var PRUNE = ['adPlacements', 'adSlots', 'playerAds', 'adSafetyReason', 'adBreaks',
+        'adSlotRenderer', 'promotedSparklesWebRenderer', 'promotedSparklesTextSearchRenderer'];
 
     function dirty(o) {
         if (!o || typeof o !== 'object') { return false; }
         for (var i = 0; i < PRUNE.length; i++) {
             if (o[PRUNE[i]] !== undefined) { return true; }
+        }
+        return false;
+    }
+
+    // Varredura profunda com saída antecipada (mesma tese do Brave nas
+    // respostas do innertube): anúncios chegam ANINHADOS em contents —
+    // ex.: /next traz adSlotRenderer/adPlacements dentro de nós de
+    // nível baixo — e a checagem rasa deixava a resposta inteira passar.
+    function hasAd(o, depth) {
+        if (!o || typeof o !== 'object' || depth > 6) { return false; }
+        for (var i = 0; i < PRUNE.length; i++) {
+            if (o[PRUNE[i]] !== undefined) { return true; }
+        }
+        for (var k in o) {
+            if (!Object.prototype.hasOwnProperty.call(o, k)) { continue; }
+            if (hasAd(o[k], depth + 1)) { return true; }
         }
         return false;
     }
@@ -538,7 +555,15 @@ function tvbNobab() {
             u.indexOf('ad_type=') !== -1 ||
             u.indexOf('doubleclick.net') !== -1 ||
             u.indexOf('googlesyndication') !== -1 ||
-            u.indexOf('googleadservices') !== -1;
+            u.indexOf('googleadservices') !== -1 ||
+            u.indexOf('adnxs.com') !== -1 ||
+            u.indexOf('criteo.com') !== -1 ||
+            u.indexOf('casalemedia.com') !== -1 ||
+            u.indexOf('rubiconproject.com') !== -1 ||
+            u.indexOf('pubmatic.com') !== -1 ||
+            u.indexOf('openx.net') !== -1 ||
+            u.indexOf('smartadserver') !== -1 ||
+            u.indexOf('amazon-adsystem.com') !== -1;
     }
 
     var origParse = JSON.parse;
@@ -555,10 +580,26 @@ function tvbNobab() {
         });
     } catch (e) {}
 
+    // 1b) ytInitialData (feed inicial, painéis ao lado do vídeo): os
+    //     anúncios promovidos são podados antes de qualquer renderização —
+    //     melhor que esconder por CSS, que deixa buraco no layout.
+    try {
+        var yd = window.ytInitialData;
+        if (yd && typeof yd === 'object') { deepClean(yd, 0); }
+        Object.defineProperty(window, 'ytInitialData', {
+            configurable: true,
+            get: function () { return yd; },
+            set: function (v) {
+                yd = v;
+                try { deepClean(yd, 0); } catch (e) {}
+            }
+        });
+    } catch (e) {}
+
     // 2) JSON.parse: poda atualizacoes do player que passarem por parse
     JSON.parse = function () {
         var o = origParse.apply(JSON, arguments);
-        try { if (dirty(o)) { clean(o); } } catch (e) {}
+        try { if (hasAd(o, 0)) { deepClean(o, 0); } } catch (e) {}
         return o;
     };
 
@@ -584,7 +625,7 @@ function tvbNobab() {
                             return resp.clone().text().then(function (t) {
                                 try {
                                     var o = origParse.call(JSON, t);
-                                    if (dirty(o)) {
+                                    if (hasAd(o, 0)) {
                                         deepClean(o, 0);
                                         return new Response(JSON.stringify(o), {
                                             status: resp.status,
@@ -632,12 +673,12 @@ function tvbNobab() {
                             // e o JSON.parse interceptado nunca ve o texto. Poda o
                             // objeto ja parseado (furo que deixava pre-roll passar)
                             if (x.responseType === 'json') {
-                                if (dirty(x.response)) { deepClean(x.response, 0); }
+                                if (hasAd(x.response, 0)) { deepClean(x.response, 0); }
                                 return;
                             }
                             if (typeof x.responseText !== 'string') { return; }
                             var o = origParse.call(JSON, x.responseText);
-                            if (dirty(o)) {
+                            if (hasAd(o, 0)) {
                                 deepClean(o, 0);
                                 var t = JSON.stringify(o);
                                 Object.defineProperty(x, 'responseText', { value: t, configurable: true });
@@ -651,6 +692,18 @@ function tvbNobab() {
             } catch (e) {}
             return origSend.apply(this, arguments);
         };
+    } catch (e) {}
+
+    // 4b) sendBeacon de anúncio (medição/impressão): o anúncio pode até
+    //     escapar escondido, mas a telemetria dele não precisa sair.
+    try {
+        if (navigator && typeof navigator.sendBeacon === 'function') {
+            var origBeacon = navigator.sendBeacon;
+            navigator.sendBeacon = function (u) {
+                try { if (isAdUrl(u)) { return false; } } catch (e) {}
+                return origBeacon.apply(navigator, arguments);
+            };
+        }
     } catch (e) {}
 
     // 5) Rede de seguranca: poda cedo demais nos primeiros segundos (injecao
