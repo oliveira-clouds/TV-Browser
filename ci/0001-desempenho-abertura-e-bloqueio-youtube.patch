@@ -1,0 +1,452 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index f028d95..889bf08 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -12,7 +12,7 @@
+         android:label="TV Browser"
+         android:icon="@drawable/ic_launcher"
+         android:banner="@drawable/ic_banner"
+-        android:theme="@android:style/Theme.Material.NoActionBar"
++        android:theme="@style/Theme.TVBrowser"
+         android:usesCleartextTraffic="true"
+         android:allowBackup="false"
+         android:hardwareAccelerated="true">
+diff --git a/app/src/main/assets/scriptlets.js b/app/src/main/assets/scriptlets.js
+index cb60b78..17a881e 100644
+--- a/app/src/main/assets/scriptlets.js
++++ b/app/src/main/assets/scriptlets.js
+@@ -493,7 +493,8 @@ function tvbNobab() {
+         }
+     } catch (e) {}
+ 
+-    var PRUNE = ['adPlacements', 'adSlots', 'playerAds', 'adSafetyReason', 'adBreaks'];
++    var PRUNE = ['adPlacements', 'adSlots', 'playerAds', 'adSafetyReason', 'adBreaks',
++        'adSlotRenderer', 'promotedSparklesWebRenderer', 'promotedSparklesTextSearchRenderer'];
+ 
+     function dirty(o) {
+         if (!o || typeof o !== 'object') { return false; }
+@@ -503,6 +504,22 @@ function tvbNobab() {
+         return false;
+     }
+ 
++    // Varredura profunda com saída antecipada (mesma tese do Brave nas
++    // respostas do innertube): anúncios chegam ANINHADOS em contents —
++    // ex.: /next traz adSlotRenderer/adPlacements dentro de nós de
++    // nível baixo — e a checagem rasa deixava a resposta inteira passar.
++    function hasAd(o, depth) {
++        if (!o || typeof o !== 'object' || depth > 6) { return false; }
++        for (var i = 0; i < PRUNE.length; i++) {
++            if (o[PRUNE[i]] !== undefined) { return true; }
++        }
++        for (var k in o) {
++            if (!Object.prototype.hasOwnProperty.call(o, k)) { continue; }
++            if (hasAd(o[k], depth + 1)) { return true; }
++        }
++        return false;
++    }
++
+     function clean(o) {
+         if (!o || typeof o !== 'object') { return o; }
+         for (var i = 0; i < PRUNE.length; i++) {
+@@ -555,10 +572,26 @@ function tvbNobab() {
+         });
+     } catch (e) {}
+ 
++    // 1b) ytInitialData (feed inicial, painéis ao lado do vídeo): os
++    //     anúncios promovidos são podados antes de qualquer renderização —
++    //     melhor que esconder por CSS, que deixa buraco no layout.
++    try {
++        var yd = window.ytInitialData;
++        if (yd && typeof yd === 'object') { deepClean(yd, 0); }
++        Object.defineProperty(window, 'ytInitialData', {
++            configurable: true,
++            get: function () { return yd; },
++            set: function (v) {
++                yd = v;
++                try { deepClean(yd, 0); } catch (e) {}
++            }
++        });
++    } catch (e) {}
++
+     // 2) JSON.parse: poda atualizacoes do player que passarem por parse
+     JSON.parse = function () {
+         var o = origParse.apply(JSON, arguments);
+-        try { if (dirty(o)) { clean(o); } } catch (e) {}
++        try { if (hasAd(o, 0)) { deepClean(o, 0); } } catch (e) {}
+         return o;
+     };
+ 
+@@ -584,7 +617,7 @@ function tvbNobab() {
+                             return resp.clone().text().then(function (t) {
+                                 try {
+                                     var o = origParse.call(JSON, t);
+-                                    if (dirty(o)) {
++                                    if (hasAd(o, 0)) {
+                                         deepClean(o, 0);
+                                         return new Response(JSON.stringify(o), {
+                                             status: resp.status,
+@@ -632,12 +665,12 @@ function tvbNobab() {
+                             // e o JSON.parse interceptado nunca ve o texto. Poda o
+                             // objeto ja parseado (furo que deixava pre-roll passar)
+                             if (x.responseType === 'json') {
+-                                if (dirty(x.response)) { deepClean(x.response, 0); }
++                                if (hasAd(x.response, 0)) { deepClean(x.response, 0); }
+                                 return;
+                             }
+                             if (typeof x.responseText !== 'string') { return; }
+                             var o = origParse.call(JSON, x.responseText);
+-                            if (dirty(o)) {
++                            if (hasAd(o, 0)) {
+                                 deepClean(o, 0);
+                                 var t = JSON.stringify(o);
+                                 Object.defineProperty(x, 'responseText', { value: t, configurable: true });
+@@ -653,6 +686,18 @@ function tvbNobab() {
+         };
+     } catch (e) {}
+ 
++    // 4b) sendBeacon de anúncio (medição/impressão): o anúncio pode até
++    //     escapar escondido, mas a telemetria dele não precisa sair.
++    try {
++        if (navigator && typeof navigator.sendBeacon === 'function') {
++            var origBeacon = navigator.sendBeacon;
++            navigator.sendBeacon = function (u) {
++                try { if (isAdUrl(u)) { return false; } } catch (e) {}
++                return origBeacon.apply(navigator, arguments);
++            };
++        }
++    } catch (e) {}
++
+     // 5) Rede de seguranca: poda cedo demais nos primeiros segundos (injecao
+     //    tardia perde a corrida contra o script inline)
+     var early = 0;
+diff --git a/app/src/main/java/com/tvbrowser/App.kt b/app/src/main/java/com/tvbrowser/App.kt
+index bfdd6e5..ff585e6 100644
+--- a/app/src/main/java/com/tvbrowser/App.kt
++++ b/app/src/main/java/com/tvbrowser/App.kt
+@@ -46,16 +46,27 @@ class App : Application() {
+         runCatching {
+             val prefs = getSharedPreferences("tvb_prefs", MODE_PRIVATE)
+             if (!prefs.getBoolean("clear_cache_on_exit", true)) return
+-            cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+-            val profile = File(applicationInfo.dataDir, "app_webview/Default")
+-            val raiz = File(applicationInfo.dataDir, "app_webview")
+-            listOf(
+-                "Cache", "Code Cache", "GPUCache", "Media Cache",
+-                "DawnCache", "DawnWebGPUCache", "GraphiteDawnCache"
+-            ).forEach { nome ->
+-                File(profile, nome).deleteRecursively()
+-                File(raiz, nome).deleteRecursively()
+-            }
++            // Desempenho (saída e reabertura): eram milhares de arquivos de
++            // cache apagados na main thread durante o encerramento — travava
++            // o launcher e a reabertura imediata do app. Agora em 2º plano.
++            Thread {
++                runCatching {
++                    cacheDir.listFiles()?.forEach { it.deleteRecursively() }
++                    val profile = File(applicationInfo.dataDir, "app_webview/Default")
++                    val raiz = File(applicationInfo.dataDir, "app_webview")
++                    // "Code Cache" (JS já compilado) fica de fora do apagão
++                    // automático: é pequeno e é o que faz as páginas — o
++                    // YouTube incluso — abrirem rápido na próxima abertura.
++                    // A limpeza manual pelo menu continua removendo tudo.
++                    listOf(
++                        "Cache", "GPUCache", "Media Cache",
++                        "DawnCache", "DawnWebGPUCache", "GraphiteDawnCache"
++                    ).forEach { nome ->
++                        File(profile, nome).deleteRecursively()
++                        File(raiz, nome).deleteRecursively()
++                    }
++                }
++            }.start()
+         }
+     }
+ }
+diff --git a/app/src/main/java/com/tvbrowser/MainActivity.kt b/app/src/main/java/com/tvbrowser/MainActivity.kt
+index 9495e8a..f141136 100644
+--- a/app/src/main/java/com/tvbrowser/MainActivity.kt
++++ b/app/src/main/java/com/tvbrowser/MainActivity.kt
+@@ -65,7 +65,7 @@ private val VIDEO_EXT = Regex("\\.(mp4|m3u8|webm|mkv|mpd|avi|mov|ts|m4v)([?#].*)$
+ private val STREAM_EXT = Regex("\\.(m3u8|mpd|mp4|mkv|webm)([?#].*)?$", RegexOption.IGNORE_CASE)
+ private val SEGMENT_OR_STATIC = Regex("\\.(ts|m4s|aac|vtt|srt|js|mjs|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|json|xml|html?)([?#].*)?$", RegexOption.IGNORE_CASE)
+ private val CANDIDATE_HINT = Regex("(m3u8|mpd|hls|dash|manifest|master|playlist|stream|live|vod|chunklist)", RegexOption.IGNORE_CASE)
+-private val KNOWN_AD_HOST_OR_PATH = Regex("(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google|popads\\.net|popcash\\.net|propellerads|exoclick|juicyads|trafficjunky|adsterra|monetag|taboola\\.com|outbrain\\.com|/pagead/|/api/stats/ads|/get_midroll_info|/ptracking|/player_204|adformat=)", RegexOption.IGNORE_CASE)
++private val KNOWN_AD_HOST_OR_PATH = Regex("(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google|popads\\.net|popcash\\.net|propellerads|exoclick|juicyads|trafficjunky|adsterra|monetag|taboola\\.com|outbrain\\.com|adnxs\\.com|criteo\\.com|casalemedia\\.com|rubiconproject\\.com|pubmatic\\.com|openx\\.net|smartadserver|amazon-adsystem\\.com|/pagead/|/api/stats/ads|/get_midroll_info|/ptracking|/player_204|adformat=)", RegexOption.IGNORE_CASE)
+ private val YT_HOST_RE = Regex("(^|\\.)(youtube\\.com|youtube-nocookie\\.com|youtu\\.be)$", RegexOption.IGNORE_CASE)
+ private val DOCTYPE_RE = Regex("<!doctype[^>*]", RegexOption.IGNORE_CASE)
+ private val EMPTY_BYTES = ByteArray(0)
+@@ -410,6 +410,7 @@ class MainActivity : Activity() {
+     private var isTvHardware = false
+     private var lastInteractionWasDpad = false
+     private var kbTargetWeb = false
++    private var reportedDrawn = false
+ 
+     @Volatile private var currentUrl = ""
+     @Volatile private var currentIconData = ""
+@@ -690,22 +691,17 @@ class MainActivity : Activity() {
+                 androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
+             )
+         }.getOrDefault(false)
+-        ytDocStartCache = runCatching { Adblock.ytDocStartJs(this) }.getOrDefault("")
+-        if (docStartScriptSupported && ytDocStartCache.isNotBlank()) {
+-            runCatching {
+-                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+-                    wv,
+-                    ytDocStartCache,
+-                    setOf(
+-                        "https://youtube.com", "https://*.youtube.com",
+-                        "https://youtu.be", "https://*.youtu.be"
+-                    )
+-                )
+-            }
+-        }
+-        // Inicializa o CookieManager na UI thread: o ytRewriteMainframe roda na
+-        // thread do shouldInterceptRequest e precisa dele ja instanciado.
+-        runCatching { CookieManager.getInstance().setAcceptCookie(true) }
++        // Desempenho de abertura: o trecho que estava aqui carregava a
++        // biblioteca nativa do motor de bloqueio (loadLibrary — caro em TV
++        // fraca) e lia o scriptlet na main thread, ANTES do 1º frame. Agora
++        // tudo isso roda em background (prefetchAdEngine) e o registro
++        // document-start volta para a UI thread quando pronto — qualquer
++        // navegação real acontece muito depois disso.
++        prefetchAdEngine()
++        // CookieManager segue na UI thread (exigência do WebView), só que
++        // depois do onCreate: o ytRewriteMainframe só o usa ao abrir o
++        // YouTube, segundos depois — fora do caminho crítico de abertura.
++        handler.post { runCatching { CookieManager.getInstance().setAcceptCookie(true) } }
+ 
+         // Downloads: delega ao gerenciador do sistema (sem permissões extras) —
+         // notificação de progresso e arquivo salvo na pasta Download.
+@@ -795,6 +791,12 @@ class MainActivity : Activity() {
+                 currentTitle = v.title ?: ""
+                 updateTopBar()
+                 loadProgress.visibility = View.GONE
++                // Sinaliza ao sistema o fim da inicialização real (métricas de
++                // lançamento do Android) — só a 1ª chamada tem efeito.
++                if (!reportedDrawn) {
++                    reportedDrawn = true
++                    runCatching { reportFullyDrawn() }
++                }
+                 if (url.startsWith("http", true)) {
+                     if (!anonymousMode && !isAdNavigation(url)) {
+                         HistoryStore.add(this@MainActivity, currentTitle, url)
+@@ -895,7 +897,7 @@ class MainActivity : Activity() {
+         cursor.topBar = topBar
+         cursor.onTopEdge = null
+         cursor.onBeforeWebClick = {
+-            if (tvKeyboard.visibility == View.VISIBLE) hideTvKeyboard()
++            if (::tvKeyboard.isInitialized && tvKeyboard.visibility == View.VISIBLE) hideTvKeyboard()
+             if (barDpadActive || input.hasFocus() || topBar.hasFocus()) {
+                 leaveTopBarFocus()
+             }
+@@ -906,27 +908,17 @@ class MainActivity : Activity() {
+             }
+         }
+ 
+-        tvKeyboard = buildTvKeyboard()
+-        tvKeyboard.visibility = View.GONE
+-
+-        menuPanel = buildMenuPanel()
+-        menuPanel.visibility = View.GONE
+-
+         root.addView(browserColumn, FrameLayout.LayoutParams(-1, -1))
+-
+         root.addView(cursor, FrameLayout.LayoutParams(-1, -1))
+-
+-        val kbWidth = dp(436).coerceAtMost((resources.displayMetrics.widthPixels * 0.64f).toInt())
+-        root.addView(tvKeyboard, FrameLayout.LayoutParams(kbWidth, -2).apply {
+-            gravity = Gravity.BOTTOM or Gravity.END
+-            setMargins(dp(12), dp(12), dp(18), dp(18))
+-        })
+-        root.addView(menuPanel, FrameLayout.LayoutParams(-1, -1))
+         setContentView(root)
+ 
++        // Desempenho de abertura: teclado e menu (~60 views) saem do caminho
++        // crítico — são construídos logo após o 1º frame (root.post) ou na
++        // 1ª utilização (ensureUiPanels), o que acontecer primeiro.
++        root.post { ensureUiPanels() }
++
+         wv.requestFocus()
+         wv.loadUrl(HOME_URL)
+-        Adblock.start(this)
+         handleWebSearchIntent(intent)
+     }
+ 
+@@ -944,6 +936,54 @@ class MainActivity : Activity() {
+             !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+     }
+ 
++    /**
++     * Desempenho de abertura: tira o motor de bloqueio da main thread. O
++     * primeiro acesso ao objeto Adblock carrega a biblioteca nativa
++     * (loadLibrary, caro em TVs fracas) — antes isso era pago antes do 1º
++     * frame. Aqui: scriptlet + registro document-start em background (o
++     * registro volta para a UI thread quando pronto) e o motor/listas
++     * também sobem em 2º plano (Adblock.start).
++     */
++    private fun prefetchAdEngine() {
++        Thread {
++            val js = runCatching { Adblock.ytDocStartJs(this) }.getOrDefault("")
++            ytDocStartCache = js
++            if (docStartScriptSupported && js.isNotBlank()) {
++                handler.post {
++                    runCatching {
++                        androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
++                            wv,
++                            js,
++                            setOf(
++                                "https://youtube.com", "https://*.youtube.com",
++                                "https://youtu.be", "https://*.youtu.be"
++                            )
++                        )
++                    }
++                }
++            }
++            Adblock.start(this)
++        }.start()
++    }
++
++    /** Constrói teclado e menu na 1ª utilização (ou após o 1º frame, via
++     *  root.post no onCreate): tira a construção das ~60 views do caminho
++     *  crítico de inicialização. Idempotente; sempre na UI thread. */
++    private fun ensureUiPanels() {
++        if (!::tvKeyboard.isInitialized) {
++            tvKeyboard = buildTvKeyboard().apply { visibility = View.GONE }
++            val kbWidth = dp(436).coerceAtMost((resources.displayMetrics.widthPixels * 0.64f).toInt())
++            root.addView(tvKeyboard, FrameLayout.LayoutParams(kbWidth, -2).apply {
++                gravity = Gravity.BOTTOM or Gravity.END
++                setMargins(dp(12), dp(12), dp(18), dp(18))
++            })
++        }
++        if (!::menuPanel.isInitialized) {
++            menuPanel = buildMenuPanel().apply { visibility = View.GONE }
++            root.addView(menuPanel, FrameLayout.LayoutParams(-1, -1))
++        }
++    }
++
+     private fun shouldUseTvKeyboard(): Boolean = isTvHardware || lastInteractionWasDpad
+ 
+     private fun updateImeSuppression() {
+@@ -1021,6 +1061,7 @@ class MainActivity : Activity() {
+     }
+ 
+     private fun showTvKeyboard(forWeb: Boolean, initialQuery: String = "") {
++        ensureUiPanels()
+         cursor.stopAll()
+         kbTargetWeb = forWeb
+         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+@@ -1152,7 +1193,7 @@ class MainActivity : Activity() {
+     }
+ 
+     private fun checkAndOpenTvKeyboardForWeb() {
+-        if (!shouldUseTvKeyboard() || video != null || pseudoVideo || menuPanel.visibility == View.VISIBLE) return
++        if (!shouldUseTvKeyboard() || video != null || pseudoVideo || (::menuPanel.isInitialized && menuPanel.visibility == View.VISIBLE)) return
+         wv.evaluateJavascript(
+             "(function(){var a=document.activeElement;if(!a)return '';" +
+                 "var t=(a.tagName||'').toUpperCase();" +
+@@ -1198,7 +1239,7 @@ class MainActivity : Activity() {
+             val v = res?.let {
+                 try { org.json.JSONTokener(it).nextValue() as? String } catch (_: Throwable) { null }
+             }
+-            if (v != null && tvKeyboard.visibility == View.VISIBLE && kbTargetWeb) {
++            if (v != null && ::tvKeyboard.isInitialized && tvKeyboard.visibility == View.VISIBLE && kbTargetWeb) {
+                 requestAutocomplete(v)
+             }
+         }
+@@ -1220,7 +1261,7 @@ class MainActivity : Activity() {
+             val v = res?.let {
+                 try { org.json.JSONTokener(it).nextValue() as? String } catch (_: Throwable) { null }
+             }
+-            if (v != null && tvKeyboard.visibility == View.VISIBLE && kbTargetWeb) {
++            if (v != null && ::tvKeyboard.isInitialized && tvKeyboard.visibility == View.VISIBLE && kbTargetWeb) {
+                 requestAutocomplete(v)
+             }
+         }
+@@ -1603,7 +1644,7 @@ class MainActivity : Activity() {
+         hideTvKeyboard()
+         leaveTopBarFocus()
+         topBar.visibility = View.GONE
+-        menuPanel.visibility = View.GONE
++        if (::menuPanel.isInitialized) menuPanel.visibility = View.GONE
+         cursor.targetView = target
+         cursor.precisionMode = true
+         cursor.visibility = View.VISIBLE
+@@ -2110,6 +2151,7 @@ class MainActivity : Activity() {
+     }
+ 
+     private fun showMenu(tab: Int) {
++        ensureUiPanels()
+         cursor.stopAll()
+         hideTvKeyboard()
+         leaveTopBarFocus()
+@@ -2125,7 +2167,7 @@ class MainActivity : Activity() {
+     }
+ 
+     private fun hideMenu() {
+-        menuPanel.visibility = View.GONE
++        if (::menuPanel.isInitialized) menuPanel.visibility = View.GONE
+         updateTopBar()
+         wv.requestFocus()
+         // Página inicial (file:): re-renderiza para refletir o que mudou no
+@@ -2152,7 +2194,7 @@ class MainActivity : Activity() {
+         }
+ 
+         topBar.visibility = View.VISIBLE
+-        if (!barDpadActive && !input.hasFocus() && tvKeyboard.visibility != View.VISIBLE) {
++        if (!barDpadActive && !input.hasFocus() && (!::tvKeyboard.isInitialized || tvKeyboard.visibility != View.VISIBLE)) {
+             wv.requestFocus()
+         }
+ 
+@@ -2414,7 +2456,7 @@ class MainActivity : Activity() {
+                 lastInteractionWasDpad = false
+                 updateImeSuppression()
+             }
+-            if (tvKeyboard.visibility == View.VISIBLE) {
++            if (::tvKeyboard.isInitialized && tvKeyboard.visibility == View.VISIBLE) {
+                 val loc = IntArray(2)
+                 tvKeyboard.getLocationOnScreen(loc)
+                 val inKb = ev.rawX >= loc[0] && ev.rawX <= loc[0] + tvKeyboard.width &&
+@@ -2442,7 +2484,7 @@ class MainActivity : Activity() {
+             updateImeSuppression()
+         }
+ 
+-        if (menuPanel.visibility == View.VISIBLE) {
++        if (::menuPanel.isInitialized && menuPanel.visibility == View.VISIBLE) {
+             if (down && (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_MENU)) {
+                 hideMenu()
+                 return true
+@@ -2474,7 +2516,7 @@ class MainActivity : Activity() {
+             return super.dispatchKeyEvent(event)
+         }
+ 
+-        if (tvKeyboard.visibility == View.VISIBLE) {
++        if (::tvKeyboard.isInitialized && tvKeyboard.visibility == View.VISIBLE) {
+             if (down) {
+                 when (code) {
+                     KeyEvent.KEYCODE_BACK -> {
+diff --git a/app/src/main/res/drawable/splash_bg.xml b/app/src/main/res/drawable/splash_bg.xml
+new file mode 100644
+index 0000000..0ffd1b0
+--- /dev/null
++++ b/app/src/main/res/drawable/splash_bg.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="#050B18"/>
++</shape>
+diff --git a/app/src/main/res/values/styles.xml b/app/src/main/res/values/styles.xml
+new file mode 100644
+index 0000000..793c810
+--- /dev/null
++++ b/app/src/main/res/values/styles.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <!-- Abertura sem "flash" branco: a janela já nasce na cor de fundo do
++         navegador (a mesma da página inicial). O tema antigo usava o
++         windowBackground claro do sistema, que aparecia antes do 1º frame
++         e fazia a abertura parecer lenta. -->
++    <style name="Theme.TVBrowser" parent="@android:style/Theme.Material.NoActionBar">
++        <item name="android:windowBackground">@drawable/splash_bg</item>
++    </style>
++</resources>

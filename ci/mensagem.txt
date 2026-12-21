@@ -1,0 +1,14 @@
+ajustes: abertura mais rápida e bloqueio do YouTube reforçado (estilo Brave)
+
+Desempenho: motor de bloqueio (loadLibrary/listas) sobe em 2º plano em vez de
+rodar na main thread antes do 1º frame; teclado e menu (~60 views) passam a
+ser construídos após o 1º frame ou na 1ª utilização; tema com splash escuro
+elimina o flash branco; limpeza de cache na saída vai para 2º plano e passa a
+preservar o Code Cache (JS compilado) para páginas abrirem rápido na próxima
+abertura; reportFullyDrawn marca o fim real da inicialização.
+
+Bloqueio YouTube: poda profunda em respostas do innertube (/player, /next) com
+detecção de anúncios aninhados (adSlotRenderer, promotedSparkles*); ytInitialData
+podado no document start (anúncios de feed não renderizam — sem buraco no
+layout); sendBeacon de anúncio bloqueado; hosts de ad exchange a mais no
+fallback de rede.
