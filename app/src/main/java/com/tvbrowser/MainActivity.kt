@@ -2229,16 +2229,27 @@ class MainActivity : Activity() {
         // que silencia, clica em pular e salta o ad-showing.
         val ytJs = if (adblockEnabled && isYtHost(url)) ytDocStartCache else ""
         if (ytJs.isNotBlank()) runCatching { wv.evaluateJavascript(ytJs, null) }
-        val css = Adblock.cosmetic(url)
-        wv.evaluateJavascript(
-            "__tvb=function(d){if(d.js){try{new Function(d.js)()}catch(e){}}" +
-                "if(d.hide&&d.hide.length){var s=document.createElement('style');" +
-                "s.textContent=d.hide.map(function(x){return x+'{display:none!important}'}).join('');" +
-                "(document.head||document.documentElement).appendChild(s)}};" +
-                "__tvb.inject=function(a){if(a&&a.length){var s=document.createElement('style');" +
-                "s.textContent=a.map(function(x){return x+'{display:none!important}'}).join('');" +
-                "(document.head||document.documentElement).appendChild(s)}};" +
-                "__tvb($css)", null)
+        // Desempenho (estudo P4): a consulta de cosméticos é JNI e disputa o
+        // Mutex global do engine com as verificações de rede do
+        // shouldInterceptRequest — na main thread, travava o início/fim de
+        // página em TVs fracas. Sai do caminho da UI (mesmo padrão do
+        // autocomplete) e devolve o resultado via handler.post.
+        probeExecutor.execute {
+            val css = Adblock.cosmetic(url)
+            handler.post {
+                runCatching {
+                    wv.evaluateJavascript(
+                        "__tvb=function(d){if(d.js){try{new Function(d.js)()}catch(e){}}" +
+                            "if(d.hide&&d.hide.length){var s=document.createElement('style');" +
+                            "s.textContent=d.hide.map(function(x){return x+'{display:none!important}'}).join('');" +
+                            "(document.head||document.documentElement).appendChild(s)}};" +
+                            "__tvb.inject=function(a){if(a&&a.length){var s=document.createElement('style');" +
+                            "s.textContent=a.map(function(x){return x+'{display:none!important}'}).join('');" +
+                            "(document.head||document.documentElement).appendChild(s)}};" +
+                            "__tvb($css)", null)
+                }
+            }
+        }
     }
 
     private fun isYtHost(u: String): Boolean {
@@ -2272,6 +2283,12 @@ class MainActivity : Activity() {
             c.readTimeout = 15000
             c.instanceFollowRedirects = true
             c.setRequestProperty("User-Agent", userAgent)
+            // Desempenho (estudo P2): sem o Accept-Encoding o servidor devolve
+            // o HTML de watch do YouTube sem compressão (1,5–2,5 MB); com gzip
+            // são ~300 KB — é o maior ganho individual de espera na TV.
+            // (O WebView nativo sempre comprime; a interceptação não devia
+            // custar mais que o caminho normal.)
+            runCatching { c.setRequestProperty("Accept-Encoding", "gzip") }
             r.requestHeaders?.forEach { (k, v) ->
                 if (k.equals("Accept", true) || k.equals("Accept-Language", true)) {
                     runCatching { c.setRequestProperty(k, v) }
@@ -2294,7 +2311,15 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            val html = c.inputStream.bufferedReader(charset(charsetName)).use { it.readText() }
+            // Se veio comprimido, descomprime antes de ler o texto: o corpo
+            // devolvido via shouldInterceptRequest não é descomprimido pelo
+            // WebView. Sem Content-Encoding na resposta, nada muda.
+            val html = run {
+                val raw = c.inputStream
+                val gz = (c.contentEncoding ?: "").equals("gzip", ignoreCase = true)
+                val input = if (gz) java.util.zip.GZIPInputStream(raw) else raw
+                input.bufferedReader(charset(charsetName)).use { it.readText() }
+            }
             val injected = injectDocStart(html, "<script>" + js + "</script>")
             return WebResourceResponse(
                 "text/html",
@@ -2318,8 +2343,16 @@ class MainActivity : Activity() {
                 val s = org.json.JSONTokener(r).nextValue() as? String ?: return@evaluateJavascript
                 val parts = s.split('\u0002', limit = 2)
                 if (parts.size == 2) {
-                    val json = Adblock.generic(url, parts[0], parts[1])
-                    wv.evaluateJavascript("__tvb.inject($json)", null)
+                    // Desempenho (estudo P4): consulta JNI fora da UI thread
+                    // (mesmo padrão do autocomplete) — o callback do
+                    // evaluateJavascript roda na main thread e o engine tem
+                    // Mutex único disputado pelas verificações de rede.
+                    probeExecutor.execute {
+                        val json = Adblock.generic(url, parts[0], parts[1])
+                        handler.post {
+                            runCatching { wv.evaluateJavascript("__tvb.inject($json)", null) }
+                        }
+                    }
                 }
             } catch (t: Throwable) { }
         }

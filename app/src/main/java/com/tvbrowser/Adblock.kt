@@ -4,6 +4,8 @@ import android.content.Context
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Ponte JNI para o núcleo Rust (librustcore.so). As listas vivem em filesDir:
@@ -28,7 +30,19 @@ object Adblock {
     private external fun jniGeneric(url: String, classes: String, ids: String): String?
     private external fun jniStats(): String?
 
-    fun start(ctx: Context) = Thread { runCatching { initLists(ctx); refresh(ctx) } }.start()
+    /** Atualização diária fora do momento crítico (estudo P3): a fila roda
+     *  num executor próprio, agendada 20 s depois da abertura — quando a
+     *  primeira navegação já não disputa banda com o download das listas.
+     *  Usa applicationContext para não segurar a Activity no agendamento. */
+    private val refreshPool = Executors.newSingleThreadScheduledExecutor()
+
+    fun start(ctx: Context) {
+        val app = ctx.applicationContext
+        Thread { runCatching { initLists(app) } }.start()
+        runCatching {
+            refreshPool.schedule({ runCatching { refresh(app) } }, 20, TimeUnit.SECONDS)
+        }
+    }
 
     private fun dir(ctx: Context) = File(ctx.filesDir, "lists")
 
@@ -49,20 +63,37 @@ object Adblock {
         runCatching { jniInit(File(ctx.filesDir, "engine.bin").path, files.map { it.path }.toTypedArray(), res.path) }
     }
 
-    /** Re-baixa as listas uma vez por dia; se algo mudou, reconstrói o motor. */
+    /** Re-baixa as listas uma vez por dia; se algo mudou, reconstrói o motor.
+     *  Com ETag (estudo P3): manda If-None-Match com a tag guardada e, em dia
+     *  sem mudança, o servidor responde 304 — alguns bytes em vez dos ~6–8 MB
+     *  integrais. A comparação passa a ser por ETag (conteúdo), e não só por
+     *  tamanho, que deixava passar mudança com mesmo tamanho em bytes. */
     private fun refresh(ctx: Context) {
         val stamp = File(ctx.filesDir, "lists.stamp")
         if (stamp.exists() && System.currentTimeMillis() - stamp.lastModified() < DAY) return
         var changed = false
         sources.forEach { (n, u) -> runCatching {
-            val f = File(dir(ctx), n); val tmp = File(dir(ctx), "$n.new")
+            val d = dir(ctx)
+            val f = File(d, n); val tmp = File(d, "$n.new"); val et = File(d, "$n.etag")
             val c = URL(u).openConnection() as HttpURLConnection
             c.connectTimeout = 15000; c.readTimeout = 30000
             c.setRequestProperty("User-Agent", "TVBrowser/1.0")
+            val oldEtag = runCatching { if (et.exists()) et.readText().trim() else "" }.getOrDefault("")
+            if (f.exists() && oldEtag.isNotEmpty()) {
+                runCatching { c.setRequestProperty("If-None-Match", oldEtag) }
+            }
+            val code = runCatching { c.responseCode }.getOrDefault(0)
+            if (code != 200) { runCatching { c.disconnect() }; return@runCatching } // 304/erro: fica como está
             c.inputStream.use { i -> tmp.outputStream().use { i.copyTo(it) } }
-            c.disconnect()
-            if (tmp.length() > 1024 && (!f.exists() || tmp.length() != f.length())) {
+            val newEtag = runCatching { c.getHeaderField("ETag")?.trim().orEmpty() }.getOrDefault("")
+            runCatching { c.disconnect() }
+            val same = f.exists() && (
+                if (oldEtag.isNotEmpty() && newEtag.isNotEmpty()) newEtag == oldEtag
+                else tmp.length() == f.length()
+            )
+            if (tmp.length() > 1024 && !same) {
                 tmp.renameTo(f); changed = true
+                if (newEtag.isNotEmpty()) runCatching { et.writeText(newEtag) }
             } else tmp.delete()
         } }
         if (changed) { File(ctx.filesDir, "engine.bin").delete(); initLists(ctx) }

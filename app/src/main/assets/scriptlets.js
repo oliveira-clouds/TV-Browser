@@ -509,7 +509,10 @@ function tvbNobab() {
     // ex.: /next traz adSlotRenderer/adPlacements dentro de nós de
     // nível baixo — e a checagem rasa deixava a resposta inteira passar.
     function hasAd(o, depth) {
-        if (!o || typeof o !== 'object' || depth > 6) { return false; }
+        // Alinhado ao limite do deepClean (8) — antes, um anúncio aninhado
+        // em profundidade 7–8 não era detectado (hasAd desistia antes) e a
+        // poda nem chegava a rodar para ele.
+        if (!o || typeof o !== 'object' || depth > 8) { return false; }
         for (var i = 0; i < PRUNE.length; i++) {
             if (o[PRUNE[i]] !== undefined) { return true; }
         }
