@@ -1,0 +1,180 @@
+diff --git a/app/src/main/assets/scriptlets.js b/app/src/main/assets/scriptlets.js
+--- a/app/src/main/assets/scriptlets.js
++++ b/app/src/main/assets/scriptlets.js
+@@ -509,7 +509,10 @@ function tvbNobab() {
+     // ex.: /next traz adSlotRenderer/adPlacements dentro de nós de
+     // nível baixo — e a checagem rasa deixava a resposta inteira passar.
+     function hasAd(o, depth) {
+-        if (!o || typeof o !== 'object' || depth > 6) { return false; }
++        // Alinhado ao limite do deepClean (8) — antes, um anúncio aninhado
++        // em profundidade 7–8 não era detectado (hasAd desistia antes) e a
++        // poda nem chegava a rodar para ele.
++        if (!o || typeof o !== 'object' || depth > 8) { return false; }
+         for (var i = 0; i < PRUNE.length; i++) {
+             if (o[PRUNE[i]] !== undefined) { return true; }
+         }
+ diff --git a/app/src/main/java/com/tvbrowser/Adblock.kt b/app/src/main/java/com/tvbrowser/Adblock.kt
+--- a/app/src/main/java/com/tvbrowser/Adblock.kt
++++ b/app/src/main/java/com/tvbrowser/Adblock.kt
+@@ -4,6 +4,8 @@ import android.content.Context
+ import java.io.File
+ import java.net.HttpURLConnection
+ import java.net.URL
++import java.util.concurrent.Executors
++import java.util.concurrent.TimeUnit
+ 
+ /**
+  * Ponte JNI para o núcleo Rust (librustcore.so). As listas vivem em filesDir:
+@@ -28,7 +30,19 @@ object Adblock {
+     private external fun jniGeneric(url: String, classes: String, ids: String): String?
+     private external fun jniStats(): String?
+ 
+-    fun start(ctx: Context) = Thread { runCatching { initLists(ctx); refresh(ctx) } }.start()
++    /** Atualização diária fora do momento crítico (estudo P3): a fila roda
++     *  num executor próprio, agendada 20 s depois da abertura — quando a
++     *  primeira navegação já não disputa banda com o download das listas.
++     *  Usa applicationContext para não segurar a Activity no agendamento. */
++    private val refreshPool = Executors.newSingleThreadScheduledExecutor()
++
++    fun start(ctx: Context) {
++        val app = ctx.applicationContext
++        Thread { runCatching { initLists(app) } }.start()
++        runCatching {
++            refreshPool.schedule({ runCatching { refresh(app) } }, 20, TimeUnit.SECONDS)
++        }
++    }
+ 
+     private fun dir(ctx: Context) = File(ctx.filesDir, "lists")
+ 
+@@ -49,20 +63,37 @@ object Adblock {
+         runCatching { jniInit(File(ctx.filesDir, "engine.bin").path, files.map { it.path }.toTypedArray(), res.path) }
+     }
+ 
+-    /** Re-baixa as listas uma vez por dia; se algo mudou, reconstrói o motor. */
++    /** Re-baixa as listas uma vez por dia; se algo mudou, reconstrói o motor.
++     *  Com ETag (estudo P3): manda If-None-Match com a tag guardada e, em dia
++     *  sem mudança, o servidor responde 304 — alguns bytes em vez dos ~6–8 MB
++     *  integrais. A comparação passa a ser por ETag (conteúdo), e não só por
++     *  tamanho, que deixava passar mudança com mesmo tamanho em bytes. */
+     private fun refresh(ctx: Context) {
+         val stamp = File(ctx.filesDir, "lists.stamp")
+         if (stamp.exists() && System.currentTimeMillis() - stamp.lastModified() < DAY) return
+         var changed = false
+         sources.forEach { (n, u) -> runCatching {
+-            val f = File(dir(ctx), n); val tmp = File(dir(ctx), "$n.new")
++            val d = dir(ctx)
++            val f = File(d, n); val tmp = File(d, "$n.new"); val et = File(d, "$n.etag")
+             val c = URL(u).openConnection() as HttpURLConnection
+             c.connectTimeout = 15000; c.readTimeout = 30000
+             c.setRequestProperty("User-Agent", "TVBrowser/1.0")
++            val oldEtag = runCatching { if (et.exists()) et.readText().trim() else "" }.getOrDefault("")
++            if (f.exists() && oldEtag.isNotEmpty()) {
++                runCatching { c.setRequestProperty("If-None-Match", oldEtag) }
++            }
++            val code = runCatching { c.responseCode }.getOrDefault(0)
++            if (code != 200) { runCatching { c.disconnect() }; return@runCatching } // 304/erro: fica como está
+             c.inputStream.use { i -> tmp.outputStream().use { i.copyTo(it) } }
+-            c.disconnect()
+-            if (tmp.length() > 1024 && (!f.exists() || tmp.length() != f.length())) {
++            val newEtag = runCatching { c.getHeaderField("ETag")?.trim().orEmpty() }.getOrDefault("")
++            runCatching { c.disconnect() }
++            val same = f.exists() && (
++                if (oldEtag.isNotEmpty() && newEtag.isNotEmpty()) newEtag == oldEtag
++                else tmp.length() == f.length()
++            )
++            if (tmp.length() > 1024 && !same) {
+                 tmp.renameTo(f); changed = true
++                if (newEtag.isNotEmpty()) runCatching { et.writeText(newEtag) }
+             } else tmp.delete()
+         } }
+         if (changed) { File(ctx.filesDir, "engine.bin").delete(); initLists(ctx) }
+diff --git a/app/src/main/java/com/tvbrowser/MainActivity.kt b/app/src/main/java/com/tvbrowser/MainActivity.kt
+--- a/app/src/main/java/com/tvbrowser/MainActivity.kt
++++ b/app/src/main/java/com/tvbrowser/MainActivity.kt
+@@ -2229,16 +2229,27 @@ class MainActivity : Activity() {
+         // que silencia, clica em pular e salta o ad-showing.
+         val ytJs = if (adblockEnabled && isYtHost(url)) ytDocStartCache else ""
+         if (ytJs.isNotBlank()) runCatching { wv.evaluateJavascript(ytJs, null) }
+-        val css = Adblock.cosmetic(url)
+-        wv.evaluateJavascript(
+-            "__tvb=function(d){if(d.js){try{new Function(d.js)()}catch(e){}}" +
+-                "if(d.hide&&d.hide.length){var s=document.createElement('style');" +
+-                "s.textContent=d.hide.map(function(x){return x+'{display:none!important}'}).join('');" +
+-                "(document.head||document.documentElement).appendChild(s)}};" +
+-                "__tvb.inject=function(a){if(a&&a.length){var s=document.createElement('style');" +
+-                "s.textContent=a.map(function(x){return x+'{display:none!important}'}).join('');" +
+-                "(document.head||document.documentElement).appendChild(s)}};" +
+-                "__tvb($css)", null)
++        // Desempenho (estudo P4): a consulta de cosméticos é JNI e disputa o
++        // Mutex global do engine com as verificações de rede do
++        // shouldInterceptRequest — na main thread, travava o início/fim de
++        // página em TVs fracas. Sai do caminho da UI (mesmo padrão do
++        // autocomplete) e devolve o resultado via handler.post.
++        probeExecutor.execute {
++            val css = Adblock.cosmetic(url)
++            handler.post {
++                runCatching {
++                    wv.evaluateJavascript(
++                        "__tvb=function(d){if(d.js){try{new Function(d.js)()}catch(e){}}" +
++                            "if(d.hide&&d.hide.length){var s=document.createElement('style');" +
++                            "s.textContent=d.hide.map(function(x){return x+'{display:none!important}'}).join('');" +
++                            "(document.head||document.documentElement).appendChild(s)}};" +
++                            "__tvb.inject=function(a){if(a&&a.length){var s=document.createElement('style');" +
++                            "s.textContent=a.map(function(x){return x+'{display:none!important}'}).join('');" +
++                            "(document.head||document.documentElement).appendChild(s)}};" +
++                            "__tvb($css)", null)
++                }
++            }
++        }
+     }
+ 
+     private fun isYtHost(u: String): Boolean {
+@@ -2272,6 +2283,12 @@ class MainActivity : Activity() {
+             c.readTimeout = 15000
+             c.instanceFollowRedirects = true
+             c.setRequestProperty("User-Agent", userAgent)
++            // Desempenho (estudo P2): sem o Accept-Encoding o servidor devolve
++            // o HTML de watch do YouTube sem compressão (1,5–2,5 MB); com gzip
++            // são ~300 KB — é o maior ganho individual de espera na TV.
++            // (O WebView nativo sempre comprime; a interceptação não devia
++            // custar mais que o caminho normal.)
++            runCatching { c.setRequestProperty("Accept-Encoding", "gzip") }
+             r.requestHeaders?.forEach { (k, v) ->
+                 if (k.equals("Accept", true) || k.equals("Accept-Language", true)) {
+                     runCatching { c.setRequestProperty(k, v) }
+@@ -2294,7 +2311,15 @@ class MainActivity : Activity() {
+                     }
+                 }
+             }
+-            val html = c.inputStream.bufferedReader(charset(charsetName)).use { it.readText() }
++            // Se veio comprimido, descomprime antes de ler o texto: o corpo
++            // devolvido via shouldInterceptRequest não é descomprimido pelo
++            // WebView. Sem Content-Encoding na resposta, nada muda.
++            val html = run {
++                val raw = c.inputStream
++                val gz = (c.contentEncoding ?: "").equals("gzip", ignoreCase = true)
++                val input = if (gz) java.util.zip.GZIPInputStream(raw) else raw
++                input.bufferedReader(charset(charsetName)).use { it.readText() }
++            }
+             val injected = injectDocStart(html, "<script>" + js + "</script>")
+             return WebResourceResponse(
+                 "text/html",
+@@ -2318,8 +2343,16 @@ class MainActivity : Activity() {
+                 val s = org.json.JSONTokener(r).nextValue() as? String ?: return@evaluateJavascript
+                 val parts = s.split('\u0002', limit = 2)
+                 if (parts.size == 2) {
+-                    val json = Adblock.generic(url, parts[0], parts[1])
+-                    wv.evaluateJavascript("__tvb.inject($json)", null)
++                    // Desempenho (estudo P4): consulta JNI fora da UI thread
++                    // (mesmo padrão do autocomplete) — o callback do
++                    // evaluateJavascript roda na main thread e o engine tem
++                    // Mutex único disputado pelas verificações de rede.
++                    probeExecutor.execute {
++                        val json = Adblock.generic(url, parts[0], parts[1])
++                        handler.post {
++                            runCatching { wv.evaluateJavascript("__tvb.inject($json)", null) }
++                        }
++                    }
+                 }
+             } catch (t: Throwable) { }
+         }
