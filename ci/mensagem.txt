@@ -1,0 +1,27 @@
+desempenho: snapshot pré-compilado no APK (P1), leituras paralelas no engine (P5), minSdk 23 (P7) e polimentos (P8)
+
+- P1: o CI gera engine.bin (7,3 MB cru / ~2,9 MB comprimido no APK) a partir das
+  mesmas listas dos assets com o novo binário Rust gen-snapshot — a 1ª abertura
+  de todas desserializa o motor em vez de parsear ~150 mil regras na TV. O app
+  só copia o snapshot dos assets no seeding inicial; o refresh diário segue
+  apagando o engine.bin para reconstruir com as listas novas. Round-trip de
+  serialização verificado com o adblock-rust 0.13.9 do Cargo.lock.
+- P5: ENGINE sai de Mutex<Option<Engine>> para RwLock<Option<Arc<Engine>>> —
+  as consultas de rede e cosméticas rodam em paralelo entre si e com a UI; a
+  escrita só acontece na troca diária do motor.
+- P7: minSdk 22 -> 23 + useLegacyPackaging=false — a .so fica alinhada e não
+  comprimida no APK (mmap direto no loadLibrary, sem extração para /data).
+  APK estimado em ~10,6 MB, abaixo do portão de 15 MB.
+- P8: contagem de regras em cache junto do snapshot (engine.bin.count — as 5
+  listas não são mais relidas do disco a cada inicialização) e tratamento de
+  onRenderProcessGone (renderizador morto recria a Activity na última página
+  em vez de tela preta).
+
+Verificado localmente: gradle assembleRelease BUILD SUCCESSFUL (Gradle 8.14,
+AGP 8.7.3, Kotlin 2.0.21) e cargo check + round-trip do snapshot com o
+adblock-rust 0.13.9.
+
+Obs.: a .so desta run ainda é compilada pelo build.yml antigo (-P 22) e o
+engine.bin só passa a existir nos assets com o build.yml novo — o efeito
+completo (RwLock na .so, snapshot embutido, minSdk 23) vale a partir da
+primeira run seguinte a este commit.

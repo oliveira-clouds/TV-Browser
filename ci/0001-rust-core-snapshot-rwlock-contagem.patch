@@ -1,0 +1,212 @@
+diff --git a/rust-core/src/bin/gen-snapshot.rs b/rust-core/src/bin/gen-snapshot.rs
+new file mode 100644
+--- /dev/null
++++ b/rust-core/src/bin/gen-snapshot.rs
+@@ -0,0 +1,73 @@
++//! Gera o snapshot pré-compilado do motor (estudo P1) a partir das listas.
++//! Roda no CI (build de host, mesmas versões do Cargo.lock que o app) e
++//! grava engine.bin + engine.count nos assets: a 1ª abertura de todas na TV
++//! desserializa o motor em vez de parsear ~150 mil regras — a parte pesada
++//! passa a acontecer na máquina do CI.
++//!
++//! Uso: gen-snapshot <dir_das_listas> <engine.bin> <engine.count>
++use adblock::engine::Engine;
++use adblock::lists::{FilterSet, ParseOptions};
++
++/// Conta linhas de regra (ignora comentários e vazias) — mesma lógica do
++/// lib.rs, para o engine.count bater com o que o app mostraria.
++fn count_rules(paths: &[String]) -> usize {
++    let mut n = 0usize;
++    for p in paths {
++        if let Ok(text) = std::fs::read_to_string(p) {
++            for line in text.lines() {
++                let t = line.trim();
++                if t.is_empty() || t.starts_with('!') || t.starts_with('[') {
++                    continue;
++                }
++                n += 1;
++            }
++        }
++    }
++    n
++}
++
++fn main() {
++    let mut args = std::env::args().skip(1);
++    let (dir, out_bin, out_count) = match (args.next(), args.next(), args.next()) {
++        (Some(a), Some(b), Some(c)) => (a, b, c),
++        _ => {
++            eprintln!("uso: gen-snapshot <dir_das_listas> <engine.bin> <engine.count>");
++            std::process::exit(2);
++        }
++    };
++
++    // Todas as listas (*.txt) do diretório, em ordem alfabética — o CI baixa
++    // exatamente as mesmas que o app usa.
++    let mut paths: Vec<String> = std::fs::read_dir(&dir)
++        .map(|rd| {
++            rd.filter_map(|e| e.ok())
++                .map(|e| e.path())
++                .filter(|p| p.is_file() && p.extension().map(|x| x == "txt").unwrap_or(false))
++                .map(|p| p.display().to_string())
++                .collect::<Vec<_>>()
++        })
++        .unwrap_or_default();
++    paths.sort();
++    if paths.is_empty() {
++        eprintln!("gen-snapshot: nenhuma lista .txt encontrada em {}", dir);
++        std::process::exit(1);
++    }
++
++    let mut set = FilterSet::new(false);
++    for p in &paths {
++        let text = std::fs::read_to_string(p).unwrap_or_default();
++        if !text.is_empty() {
++            set.add_filter_list(text, ParseOptions::default());
++        }
++    }
++    let engine = Engine::new_with_filter_set(set);
++    let rules = count_rules(&paths);
++    std::fs::write(&out_bin, engine.serialize()).expect("gravar engine.bin");
++    std::fs::write(&out_count, rules.to_string()).expect("gravar engine.count");
++    println!(
++        "gen-snapshot: {} listas, {} regras, engine.bin = {} bytes",
++        paths.len(),
++        rules,
++        std::fs::metadata(&out_bin).map(|m| m.len()).unwrap_or(0)
++    );
++}
+diff --git a/rust-core/src/lib.rs b/rust-core/src/lib.rs
+--- a/rust-core/src/lib.rs
++++ b/rust-core/src/lib.rs
+@@ -1,5 +1,5 @@
+ //! Núcleo Rust do bloqueio de anúncios: engine do Brave (adblock-rust) via JNI.
+-//! Snapshot em disco para inicialização rápida; consultas bloqueadas pelo Mutex.
++//! Snapshot em disco para inicialização rápida; leituras em paralelo (P5).
+ use adblock::engine::Engine;
+ use adblock::lists::{FilterSet, ParseOptions};
+ use adblock::request::Request;
+@@ -8,9 +8,13 @@ use jni::objects::{JObject, JObjectArray, JString};
+ use jni::sys::{jboolean, jsize, jstring};
+ use jni::JNIEnv;
+ use std::sync::atomic::{AtomicUsize, Ordering};
+-use std::sync::Mutex;
++use std::sync::{Arc, Mutex, RwLock};
+ 
+-static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
++// Estudo P5: RwLock + Arc — as leituras (check/cosméticos/generic) rodam em
++// paralelo entre si e com a UI; a escrita só acontece na troca do motor
++// (inicialização e atualização diária das listas). Antes um Mutex global
++// serializava todas as consultas do app inteiro.
++static ENGINE: RwLock<Option<Arc<Engine>>> = RwLock::new(None);
+ static RULES: AtomicUsize = AtomicUsize::new(0);
+ 
+ /// Corpo JS do script dedicado aos anúncios do player do YouTube
+@@ -58,6 +62,32 @@ fn count_rules(paths: &[String]) -> usize {
+     n
+ }
+ 
++/// Contagem de regras com cache em disco (estudo P8): o número fica junto do
++/// snapshot (engine.bin.count) e as listas só são varridas quando ele não
++/// existe — antes as 5 listas inteiras eram relidas do disco a cada
++/// inicialização só para alimentar o stats(). Grava o número quando calcula.
++fn rule_count_cached(snap_path: &str, paths: &[String]) -> usize {
++    let cf = format!("{}.count", snap_path);
++    if let Some(n) = std::fs::read_to_string(&cf)
++        .ok()
++        .and_then(|t| t.trim().parse::<usize>().ok())
++    {
++        return n;
++    }
++    let n = count_rules(paths);
++    let _ = std::fs::write(&cf, n.to_string());
++    n
++}
++
++/// Recomputa a contagem SEMPRE (sem confiar no cache) e regrava o arquivo —
++/// usada quando o motor foi reconstruído das listas: o refresh diário apaga
++/// o engine.bin mas não o engine.bin.count, que ficaria velho.
++fn rule_count_recount(snap_path: &str, paths: &[String]) -> usize {
++    let n = count_rules(paths);
++    let _ = std::fs::write(format!("{}.count", snap_path), n.to_string());
++    n
++}
++
+ /// Parseia o arquivo de scriptlets (assets/scriptlets.js copiado para filesDir
+ /// pelo Kotlin). Formato: linha `===nome.js alias1.js ...` seguida do corpo JS
+ /// (multi-linha) até o próximo header. O Resource.content exige base64, então
+@@ -173,10 +203,19 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniInit(
+         engine.use_resources(scriptlets);
+     }
+ 
+-    match ENGINE.lock() {
++    // Estudo P8: contagem junto do snapshot (calcula antes de pegar o write
++    // lock — I/O de disco não segura o engine). O cache só vale quando o
++    // snapshot foi desserializado; na reconstrução a partir das listas
++    // recomputa sempre (o .count pode ter ficado velho).
++    let rules = if loaded {
++        rule_count_cached(&snap_path, &paths)
++    } else {
++        rule_count_recount(&snap_path, &paths)
++    };
++    match ENGINE.write() {
+         Ok(mut g) => {
+-            *g = Some(engine);
+-            RULES.store(count_rules(&paths), Ordering::Relaxed);
++            *g = Some(Arc::new(engine));
++            RULES.store(rules, Ordering::Relaxed);
+             1
+         }
+         Err(_) => 0,
+@@ -190,7 +229,7 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniStats(
+     _this: JObject,
+ ) -> jstring {
+     let mut env = _env;
+-    let ok = match ENGINE.lock() {
++    let ok = match ENGINE.read() {
+         Ok(g) => g.is_some(),
+         Err(_) => false,
+     };
+@@ -207,11 +246,9 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniCheck(
+     source: JString,
+     rtype: JString,
+ ) -> jboolean {
+-    let guard = match ENGINE.lock() {
+-        Ok(g) => g,
+-        Err(_) => return 0,
+-    };
+-    let engine = match guard.as_ref() {
++    // P5: clona o Arc e solta o lock imediatamente — a consulta roda sem
++    // segurar o engine, em paralelo com as demais consultas do app.
++    let engine = match ENGINE.read().ok().and_then(|g| g.clone()) {
+         Some(e) => e,
+         None => return 0,
+     };
+@@ -231,11 +268,8 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniCosmetic(
+     _this: JObject,
+     url: JString,
+ ) -> jstring {
+-    let guard = match ENGINE.lock() {
+-        Ok(g) => g,
+-        Err(_) => return std::ptr::null_mut(),
+-    };
+-    let engine = match guard.as_ref() {
++    // P5: clona o Arc e solta o lock imediatamente (ver jniCheck).
++    let engine = match ENGINE.read().ok().and_then(|g| g.clone()) {
+         Some(e) => e,
+         None => return std::ptr::null_mut(),
+     };
+@@ -281,11 +315,8 @@ pub extern "system" fn Java_com_tvbrowser_Adblock_jniGeneric(
+     classes: JString,
+     ids: JString,
+ ) -> jstring {
+-    let guard = match ENGINE.lock() {
+-        Ok(g) => g,
+-        Err(_) => return std::ptr::null_mut(),
+-    };
+-    let engine = match guard.as_ref() {
++    // P5: clona o Arc e solta o lock imediatamente (ver jniCheck).
++    let engine = match ENGINE.read().ok().and_then(|g| g.clone()) {
+         Some(e) => e,
+         None => return std::ptr::null_mut(),
+     };

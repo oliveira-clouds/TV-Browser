@@ -1,0 +1,163 @@
+diff --git a/.github/workflows/build.yml b/.github/workflows/build.yml
+--- a/.github/workflows/build.yml
++++ b/.github/workflows/build.yml
+@@ -50,6 +50,14 @@ jobs:
+         with:
+           targets: armv7-linux-androideabi,aarch64-linux-android
+ 
++      # Estudo P1: snapshot pré-compilado do motor — a 1ª abertura de todas
++      # desserializa o engine das mesmas listas dos assets em vez de parsear
++      # ~150 mil regras na TV. Gerado com as MESMAS versões de crates do app
++      # (mesmo Cargo.lock), então o formato casa por construção.
++      - name: Gerar snapshot pré-compilado do motor (estudo P1)
++        working-directory: rust-core
++        run: cargo build --bin gen-snapshot && ./target/debug/gen-snapshot ../app/src/main/assets/lists ../app/src/main/assets/engine.bin ../app/src/main/assets/engine.count && ls -la ../app/src/main/assets
++
+       - uses: android-actions/setup-android@v4
+ 
+       - name: NDK r27
+@@ -65,7 +73,7 @@ jobs:
+ 
+       - name: Compilar núcleo Rust (armv7 + arm64)
+         working-directory: rust-core
+-        run: cargo ndk -t armv7-linux-androideabi -t aarch64-linux-android -P 22 -o ../app/src/main/jniLibs build --release
++        run: cargo ndk -t armv7-linux-androideabi -t aarch64-linux-android -P 23 -o ../app/src/main/jniLibs build --release
+ 
+       # Assinatura vem SOMENTE dos segredos do repositório — sem fallback e
+       # sem senha no código. Segredos exigidos: KEYSTORE_BASE64,
+diff --git a/.gitignore b/.gitignore
+--- a/.gitignore
++++ b/.gitignore
+@@ -9,6 +9,8 @@ captures/
+ # Gerados pelo CI (não vão ao repo)
+ app/src/main/jniLibs/
+ app/src/main/assets/lists/
++app/src/main/assets/engine.bin
++app/src/main/assets/engine.count
+ 
+ # Rust
+ rust-core/target/
+diff --git a/app/build.gradle b/app/build.gradle
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -84,7 +84,8 @@ android {
+ 
+     defaultConfig {
+         applicationId 'com.tvbrowser'
+-        minSdk 22          // Android 5.1 — alvo dos TVs de baixo custo
++        minSdk 23          // estudo P7: Android 6.0+ — TVs 5.0/5.1 praticamente não
++                           // existem no campo; 23 permite a .so sem extração (mmap direto)
+         targetSdk 34
+         versionCode = (ciBuildNumber ? ciBuildNumber.toInteger() : 1)
+         versionName = ((tvbPatchApplied || tvbReleaseVersion != null) ? (tvbReleaseVersion ?: tvbVersionOverride) : (ciVersionName ?: '1.0.0'))
+@@ -119,7 +120,9 @@ android {
+ 
+     packaging {
+         jniLibs {
+-            useLegacyPackaging = true
++            // Estudo P7: a .so fica alinhada e não comprimida no APK — o
++            // loadLibrary faz mmap direto, sem extrair cópia para /data na TV.
++            useLegacyPackaging = false
+         }
+     }
+ 
+diff --git a/app/src/main/java/com/tvbrowser/Adblock.kt b/app/src/main/java/com/tvbrowser/Adblock.kt
+--- a/app/src/main/java/com/tvbrowser/Adblock.kt
++++ b/app/src/main/java/com/tvbrowser/Adblock.kt
+@@ -53,13 +53,27 @@ object Adblock {
+             // Copia sempre: atualizacoes do APK trazem scriptlets novos
+             ctx.assets.open("scriptlets.js").use { i -> res.outputStream().use { i.copyTo(it) } }
+         }
++        var seeded = false
+         val files = sources.keys.map { n ->
+             val f = File(d, n)
+-            if (!f.exists() || f.length() == 0L) runCatching {
++            if (!f.exists() || f.length() == 0L) { runCatching {
+                 ctx.assets.open("lists/$n").use { i -> f.outputStream().use { i.copyTo(it) } }
+-            }
++            }; seeded = true }
+             f
+         }
++        // Estudo P1: na 1ª execução de todas (listas recém-copiadas dos
++        // assets), copia também o snapshot pré-compilado que o CI gera das
++        // mesmas listas — desserializar é ordens de magnitude mais rápido
++        // que parsear ~150 mil regras na TV. Só quando seeding: o refresh
++        // diário apaga o engine.bin de propósito para reconstruir com as
++        // listas novas — o asset (velho) não pode voltar atrás.
++        if (seeded) {
++            val snap = File(ctx.filesDir, "engine.bin")
++            if (!snap.exists() || snap.length() == 0L) {
++                runCatching { ctx.assets.open("engine.bin").use { i -> snap.outputStream().use { o -> i.copyTo(o) } } }
++                runCatching { ctx.assets.open("engine.count").use { i -> File(ctx.filesDir, "engine.bin.count").outputStream().use { o -> i.copyTo(o) } } }
++            }
++        }
+         runCatching { jniInit(File(ctx.filesDir, "engine.bin").path, files.map { it.path }.toTypedArray(), res.path) }
+     }
+ 
+diff --git a/app/src/main/java/com/tvbrowser/MainActivity.kt b/app/src/main/java/com/tvbrowser/MainActivity.kt
+--- a/app/src/main/java/com/tvbrowser/MainActivity.kt
++++ b/app/src/main/java/com/tvbrowser/MainActivity.kt
+@@ -26,12 +26,14 @@ import android.view.Gravity
+ import android.view.KeyEvent
+ import android.view.MotionEvent
+ import android.view.View
++import android.view.ViewGroup
+ import android.view.WindowManager
+ import android.view.inputmethod.EditorInfo
+ import android.view.inputmethod.InputConnection
+ import android.view.inputmethod.InputMethodManager
+ import android.webkit.CookieManager
+ import android.webkit.JavascriptInterface
++import android.webkit.RenderProcessGoneDetail
+ import android.webkit.URLUtil
+ import android.webkit.WebChromeClient
+ import android.webkit.WebResourceRequest
+@@ -70,6 +72,10 @@ private val YT_HOST_RE = Regex("(^|\\.)(youtube\\.com|youtube-nocookie\\.com|youtu\\.be)$", RegexOption.IGNORE_CASE)
+ private val DOCTYPE_RE = Regex("<!doctype[^>]*>", RegexOption.IGNORE_CASE)
+ private val EMPTY_BYTES = ByteArray(0)
+ private const val HOME_URL = "file:///android_asset/home.html"
++
++// Estudo P8: última página vista quando o renderizador do WebView morreu —
++// a Activity recriada volta direto para ela em vez da home.
++@Volatile private var rendererCrashUrl: String? = null
+ private const val DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+ 
+ internal object PlayerSession {
+@@ -760,6 +766,24 @@ class MainActivity : Activity() {
+             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean =
+                 handleNavigation(r.url.toString())
+ 
++            override fun onRenderProcessGone(v: WebView, d: RenderProcessGoneDetail): Boolean {
++                // Estudo P8: renderizador morto (OOM em TV de 1 GB) — antes a
++                // tela ficava preta até o usuário reabrir o app. O WebView
++                // morto não tem conserto: devolve true (app segue de pé),
++                // descarta a view e recria a Activity, que volta para a
++                // última página.
++                rendererCrashUrl = currentUrl
++                handler.post {
++                    runCatching {
++                        (v.parent as? ViewGroup)?.removeView(v)
++                        v.destroy()
++                    }
++                    startActivity(Intent(this@MainActivity, MainActivity::class.java))
++                    finish()
++                }
++                return true
++            }
++
+             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
+                 currentUrl = url
+                 currentTitle = ""
+@@ -918,7 +942,11 @@ class MainActivity : Activity() {
+         root.post { ensureUiPanels() }
+ 
+         wv.requestFocus()
+-        wv.loadUrl(HOME_URL)
++        // P8: se a Activity foi recriada após a morte do renderizador, volta
++        // para a última página em vez da home.
++        val restartUrl = rendererCrashUrl
++        rendererCrashUrl = null
++        wv.loadUrl(if (restartUrl != null && restartUrl.startsWith("http", true)) restartUrl else HOME_URL)
+         handleWebSearchIntent(intent)
+     }
+ 
